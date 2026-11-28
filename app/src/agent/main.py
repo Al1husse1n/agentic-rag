@@ -14,7 +14,8 @@ from langchain_core.tools import tool
 import cohere
 from langchain_core.documents import Document
 from langgraph.types import Overwrite, Send
-from langgraph.checkpoint.memory import MemorySaver             
+from langgraph.checkpoint.memory import MemorySaver   
+from langgraph.checkpoint.base import BaseCheckpointSaver          
 from pydantic import BaseModel, Field
 from .utils.logger import track_node_metrics
 
@@ -395,96 +396,52 @@ def retry_router(state: AgentState) -> str:
 
 
 
-graph = StateGraph(AgentState)
+def build_agent_graph(checkpointer: BaseCheckpointSaver | None = None):
+    builder = StateGraph(AgentState)
 
-graph.add_node("initial", initial_agent)
-graph.add_node("decomposer", decomposer_agent)
-graph.add_node("retriever", retriever_agent)
-graph.add_node("reranker", reranker_agent)
-graph.add_node("synthesizer", synthesizer_agent)
-graph.add_node("validator", validator_agent)
-graph.add_node("reset_decomposer", reset_decomposer_node)
-graph.add_node("reset_retriever", reset_retriever_node)
-graph.add_node("reset_reranker", reset_rerank_node)
+    builder.add_node("initial", initial_agent)
+    builder.add_node("decomposer", decomposer_agent)
+    builder.add_node("retriever", retriever_agent)
+    builder.add_node("reranker", reranker_agent)
+    builder.add_node("synthesizer", synthesizer_agent)
+    builder.add_node("validator", validator_agent)
+    builder.add_node("reset_decomposer", reset_decomposer_node)
+    builder.add_node("reset_retriever", reset_retriever_node)
+    builder.add_node("reset_reranker", reset_rerank_node)
 
+    builder.add_edge(START, "initial")
+    builder.add_conditional_edges(
+        "initial",
+        initial_router,
+        {
+            "clarify": END,
+            "need_retrieval": "decomposer",
+            "quit": END,
+        },
+    )
+    builder.add_conditional_edges("decomposer", retrieve_fan_out, ["retriever"])
+    builder.add_edge("retriever", "reranker")
+    builder.add_edge("reranker", "synthesizer")
+    builder.add_edge("synthesizer", "validator")
+    builder.add_conditional_edges(
+        "validator",
+        retry_router,
+        {
+            "END": END,
+            "decomposition": "reset_decomposer",
+            "retrieval": "reset_retriever",
+            "reranking": "reset_reranker",
+            "synthesis": "synthesizer",
+        },
+    )
+    builder.add_conditional_edges("reset_retriever", retrieve_fan_out, ["retriever"])
+    builder.add_edge("reset_reranker", "reranker")
+    builder.add_edge("reset_decomposer", "decomposer")
 
-graph.add_edge(START, "initial")
-
-graph.add_conditional_edges(
-    "initial",
-    initial_router,
-    {
-        "clarify": END,
-        "need_retrieval": "decomposer",
-        "quit": END
-    }
-)
-
-graph.add_conditional_edges(
-    "decomposer",
-    retrieve_fan_out,
-    ["retriever"]
-)
-
-graph.add_edge("retriever", "reranker")
-graph.add_edge("reranker", "synthesizer")
-graph.add_edge("synthesizer", "validator")
-
-graph.add_conditional_edges(
-    "validator",
-    retry_router,
-    {
-        "END": END,
-        "decomposition": "reset_decomposer",
-        "retrieval": "reset_retriever",
-        "reranking": "reset_reranker",
-        "synthesis": "synthesizer"
-    }
-)
-
-graph.add_conditional_edges(
-    "reset_retriever",
-    retrieve_fan_out,
-    ["retriever"]
-)
-graph.add_edge("reset_reranker", "reranker")
-graph.add_edge("reset_decomposer", "decomposer")
+    resolved_checkpointer = checkpointer if checkpointer is not None else MemorySaver()
+    return builder.compile(checkpointer=resolved_checkpointer)
 
 
-#config = {"configurable": {"thread_id": "student_session_123"}}            example thread_id coming from backend
-memory_checkpointer = MemorySaver()
-main = graph.compile(checkpointer=memory_checkpointer)
-
-# Save graph visualization to Mermaid file (.mmd)
-with open("graph.mmd", "w", encoding="utf-8") as f:
-    f.write(main.get_graph().draw_mermaid())
-print("graph.mmd was written successfully.")
-
-# Save graph visualization as PNG image (.png) with fallback if dependencies are missing
-try:
-    with open("graph.png", "wb") as f:
-        f.write(main.get_graph().draw_mermaid_png())
-    print("graph.png was written successfully.")
-except Exception:
-    print("PNG skipped: install pyppeteer (pip install pyppeteer) to render PNG. Mermaid file was still written to graph.mmd.")
-
-
-# --- TEST THE AGENT ---
-print("\n--- Running Agent ---")
-user_query = "tell me about ethiopias geography" # Ask a question about your 2-page PDF
-
-# We must initialize the state. 
-# Note: Make sure 'max_retry' is here so your retry_router works!
-initial_state = {
-    "messages": [HumanMessage(content=user_query)],
-    "max_try": 3,
-    "try_no": 0,
-}
-
-# Run the graph
-result = main.invoke(initial_state)
-
-# Print the final answer
-print("\n--- FINAL ANSWER ---")
-print(result.get("final_answer"))
+# Backward-compatible module-level graph for scripts/imports
+main = build_agent_graph()
 
