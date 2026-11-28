@@ -22,7 +22,7 @@ from typing import Any
 from uuid import UUID
 
 import anyio
-from fastapi import APIRouter, BackgroundTasks, Depends, status
+from fastapi import APIRouter, BackgroundTasks, Depends, status, Request
 from fastapi.responses import StreamingResponse
 from langchain_core.messages import HumanMessage
 
@@ -50,6 +50,10 @@ LOW_CONFIDENCE_USER_MESSAGE = (
     "I've automatically flagged your question for an instructor to review and verify for you."
 )
 
+
+def build_thread_id(user_id: UUID | None, conversation_id: UUID) -> str:
+    owner_prefix = f"user:{user_id}" if user_id else "anon"
+    return f"{owner_prefix}:conv:{conversation_id}"
 
 async def log_audit_background(
     user_query: str,
@@ -134,6 +138,8 @@ def extract_sources_snapshot(
 
 async def run_agent_workflow(
     query: str,
+    agent_graph: Any,
+    thread_id: str,
     category: str | None = None,
     vector_backend: str = "chroma",
 ) -> tuple[str, float, list[dict[str, Any]]]:
@@ -164,8 +170,6 @@ async def run_agent_workflow(
             }]
             return str(hotfix_answer), 1.0, sources
 
-        # Lazy import of compiled agent graph to avoid heavy startup 
-        from src.agent.main import main as agent_graph
 
         initial_state = {
             "messages": [HumanMessage(content=query)],
@@ -173,12 +177,11 @@ async def run_agent_workflow(
             "try_no": 0,
         }
 
-        # Run synchronous LangGraph invoke in an async worker thread
-        def _invoke_graph() -> dict[str, Any]:
-            res = agent_graph.invoke(initial_state)  # type: ignore[arg-type]
-            return res if isinstance(res, dict) else {}
+        config = {"configurable": {"thread_id": thread_id}}
 
-        result = await anyio.to_thread.run_sync(_invoke_graph)
+        result = await agent_graph.ainvoke(initial_state, config=config)
+        if not isinstance(result, dict):
+            result = {}
 
         # Extract synthesized answer
         answer = result.get("final_answer")
@@ -203,8 +206,9 @@ async def run_agent_workflow(
 
     except Exception as exc:
         logger.warning(
-            "Agent pipeline execution fallback for query '%s': %s",
+            "Agent pipeline execution fallback for query '%s' (thread_id=%s): %s",
             query,
+            thread_id,
             exc,
         )
         fallback_answer = (
@@ -225,6 +229,9 @@ def format_sse(data: dict[str, Any], event: str | None = None) -> str:
 
 async def chat_sse_event_stream(
     query: str,
+    agent_graph: Any,
+    thread_id: str, 
+    conversation_id: UUID, 
     confidence_threshold: float,
     user_id: UUID | None,
     background_tasks: BackgroundTasks,
@@ -233,7 +240,12 @@ async def chat_sse_event_stream(
 ) -> AsyncGenerator[str, None]:
     """Asynchronous generator that produces SSE events during chat processing."""
     # Connection start event
-    yield format_sse({"type": "start", "query": query, "status": "processing"})
+    yield format_sse({
+        "type": "start",
+        "query": query,
+        "conversation_id": str(conversation_id),
+        "status": "processing",
+    })
     await asyncio.sleep(0.01)
 
     
@@ -244,14 +256,16 @@ async def chat_sse_event_stream(
     })
     await asyncio.sleep(0.01)
 
-    # Execute live agentic RAG workflow
+    
     ai_response, confidence_score, retrieved_sources = await run_agent_workflow(
         query=query,
+        agent_graph=agent_graph,
+        thread_id=thread_id,
         category=category,
         vector_backend=vector_backend,
     )
+    
 
-    # Stream retrieved source snapshots if available
     if retrieved_sources:
         yield format_sse({
             "type": "sources",
@@ -260,14 +274,14 @@ async def chat_sse_event_stream(
         })
         await asyncio.sleep(0.01)
 
-    # Stream response tokens smoothly
+   
     words = ai_response.split(" ")
     for idx, word in enumerate(words):
         chunk = word + (" " if idx < len(words) - 1 else "")
         yield format_sse({"type": "token", "content": chunk})
         await asyncio.sleep(0.01)
 
-    # Check quality-control threshold and trigger background audit logging if breached
+
     is_low_confidence = confidence_score < confidence_threshold
     audit_id: UUID | None = None
 
@@ -281,7 +295,7 @@ async def chat_sse_event_stream(
             audit_id,
         )
 
-        # Dispatch background task with live values
+       
         background_tasks.add_task(
             log_audit_background,
             user_query=query,
@@ -293,7 +307,7 @@ async def chat_sse_event_stream(
             audit_id=audit_id,
         )
 
-        # Yield SSE audit escalation notification with user-friendly disclaimer
+
         yield format_sse({
             "type": "audit_escalation",
             "escalated": True,
@@ -302,10 +316,11 @@ async def chat_sse_event_stream(
         })
         await asyncio.sleep(0.01)
 
-    # Final completion event
+   
     yield format_sse({
         "type": "done",
         "answer": ai_response,
+        "conversation_id": str(conversation_id),
         "escalated_to_audit": is_low_confidence,
         "disclaimer": LOW_CONFIDENCE_USER_MESSAGE if is_low_confidence else None,
         "audit_id": str(audit_id) if audit_id else None,
@@ -324,21 +339,27 @@ async def chat_sse_event_stream(
     ),
 )
 async def chat_stream_endpoint(
-    request: ChatQueryRequest,
+    request: Request,
+    payload: ChatQueryRequest,
     background_tasks: BackgroundTasks,
     current_user: OptionalCurrentUser = None,
 ) -> StreamingResponse:
     """Handle incoming student query with SSE streaming and background quality-control auditing."""
     user_id = current_user.id if current_user else None
-    threshold = request.confidence_threshold or DEFAULT_AUDIT_CONFIDENCE_THRESHOLD
+    conversation_id = payload.conversation_id or uuid.uuid4()
+    thread_id = build_thread_id(user_id=user_id, conversation_id=conversation_id)
+    threshold = payload.confidence_threshold or DEFAULT_AUDIT_CONFIDENCE_THRESHOLD
 
     generator = chat_sse_event_stream(
-        query=request.query,
+        query=payload.query,
+        agent_graph=request.app.state.agent_graph,
+        thread_id=thread_id,
+        conversation_id=conversation_id,
         confidence_threshold=threshold,
         user_id=user_id,
         background_tasks=background_tasks,
-        category=request.category,
-        vector_backend=request.vector_backend,
+        category=payload.category,
+        vector_backend=payload.vector_backend,
     )
 
     headers = {
@@ -364,18 +385,23 @@ async def chat_stream_endpoint(
     description="Standard request-response chat query endpoint for headless or non-streaming clients.",
 )
 async def chat_query_endpoint(
-    request: ChatQueryRequest,
+    request: Request,
+    payload: ChatQueryRequest,
     background_tasks: BackgroundTasks,
     current_user: OptionalCurrentUser = None,
 ) -> ChatQueryResponse:
     """Execute synchronous chat query with background audit logging for low-confidence results."""
     user_id = current_user.id if current_user else None
-    threshold = request.confidence_threshold or DEFAULT_AUDIT_CONFIDENCE_THRESHOLD
+    conversation_id = payload.conversation_id or uuid.uuid4()
+    thread_id = build_thread_id(user_id=user_id, conversation_id=conversation_id)
+    threshold = payload.confidence_threshold or DEFAULT_AUDIT_CONFIDENCE_THRESHOLD
 
     ai_response, confidence_score, retrieved_sources = await run_agent_workflow(
-        query=request.query,
-        category=request.category,
-        vector_backend=request.vector_backend,
+        query=payload.query,
+        agent_graph=request.app.state.agent_graph,
+        thread_id=thread_id,
+        category=payload.category,
+        vector_backend=payload.vector_backend,
     )
 
     is_low_confidence = confidence_score < threshold
@@ -385,7 +411,7 @@ async def chat_query_endpoint(
         audit_id = uuid.uuid4()
         background_tasks.add_task(
             log_audit_background,
-            user_query=request.query,
+            user_query=payload.query,
             ai_response=ai_response,
             confidence_score=confidence_score,
             retrieved_sources=retrieved_sources,
@@ -398,7 +424,7 @@ async def chat_query_endpoint(
     citations: list[SourceCitation] = [
         SourceCitation(
             filename=src.get("filename", "unknown"),
-            category=request.category,
+            category=payload.category,
             similarity_score=confidence_score,
             content_snippet=src.get("content", "")[:200] if src.get("content") else None,
         )
@@ -407,6 +433,7 @@ async def chat_query_endpoint(
 
     return ChatQueryResponse(
         answer=ai_response,
+        conversation_id=conversation_id,
         sources=citations,
         confidence_score=confidence_score,
         escalated_to_audit=is_low_confidence,

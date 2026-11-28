@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class ChatQueryRequest(BaseModel):
     query: str = Field(..., min_length=2, max_length=2000, description="User or student query question")
+    conversation_id: UUID | None = Field(default=None, description="Existing conversation ID; omit to start a new thread")
     category: str | None = Field(default=None, description="Optional document category filter (e.g., Admissions)")
     vector_backend: str = Field(default="chroma", description="Vector database backend to query")
     confidence_threshold: float = Field(
@@ -25,6 +26,7 @@ class SourceCitation(BaseModel):
 
 class ChatQueryResponse(BaseModel):
     answer: str = Field(..., description="Synthesized AI response to the user's question")
+    conversation_id: UUID = Field(..., description="Conversation identifier for multi-turn follow-ups")
     sources: list[SourceCitation] = Field(default_factory=list, description="List of source citations used")
     confidence_score: float = Field(..., description="Calculated confidence or semantic match score (0.0 - 1.0)")
     escalated_to_audit: bool = Field(..., description="Whether the inquiry was flagged for instructor audit review")
