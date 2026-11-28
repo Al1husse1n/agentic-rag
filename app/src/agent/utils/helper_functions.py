@@ -2,7 +2,7 @@ import time
 
 from langchain_core.documents import Document
 
-from main.schemas import RerankedResult, RetrievedResult
+from ..schemas import RerankedResult, RetrievedResult
 
 
 def format_reranked_results(
