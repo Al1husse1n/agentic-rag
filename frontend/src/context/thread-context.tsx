@@ -32,7 +32,15 @@ function readStoredThreads(key: string): ChatThread[] {
     const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as ChatThread[];
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((thread) => ({
+      ...thread,
+      messages: Array.isArray(thread.messages)
+        ? thread.messages.map((msg) =>
+            msg.isStreaming ? { ...msg, isStreaming: false, statusMessage: null } : msg,
+          )
+        : [],
+    }));
   } catch {
     return [];
   }
