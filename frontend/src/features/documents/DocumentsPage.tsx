@@ -19,6 +19,10 @@ function docStatusTone(status: string) {
   return 'warning';
 }
 
+function isProcessingDocStatus(status: string): boolean {
+  return status === 'pending' || status === 'vectorizing' || status === 'processing';
+}
+
 export function DocumentsPage() {
   const { hasPermission } = useAuth();
   const canWrite = hasPermission('documents:write');
@@ -41,7 +45,7 @@ export function DocumentsPage() {
     queryFn: () => apiFetch<DocumentListResponse>(`/api/v1/documents/?${queryParams.toString()}`),
     refetchInterval: (query) => {
       const items = query.state.data?.items ?? [];
-      const hasPending = items.some((d) => d.status === 'pending' || d.status === 'processing');
+      const hasPending = items.some((d) => isProcessingDocStatus(d.status));
       return hasPending ? 4000 : false;
     },
   });
@@ -104,7 +108,7 @@ export function DocumentsPage() {
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
-  const isPolling = items.some((d) => d.status === 'pending' || d.status === 'processing');
+  const isPolling = items.some((d) => isProcessingDocStatus(d.status));
 
   return (
     <OpsLayout>
