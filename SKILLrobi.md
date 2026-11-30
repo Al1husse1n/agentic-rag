@@ -28,7 +28,7 @@ asking for attention per screen.
   light and dark, not just compiled.
 - **Inspiration means pictures.** Real app screenshots, never text cards
   describing them.
-- **Run the slop checklist** at https://impeccable.style/slop/ over new UI
+- **Run the slop checklist** at https://impeccable.style/slop/ over new UI  
   before calling it done.
 - **Grow this file.** When the same feedback comes twice, add a rule here in
   the same commit as the fix.
