@@ -15,23 +15,37 @@ import cohere
 from langchain_core.documents import Document
 from langgraph.types import Overwrite, Send
 from langgraph.checkpoint.memory import MemorySaver   
-from langgraph.checkpoint.base import BaseCheckpointSaver          
-from pydantic import BaseModel, Field
+from langgraph.checkpoint.base import BaseCheckpointSaver 
+from  langchain_openai import ChatOpenAI       
+from pydantic import BaseModel, Field, SecretStr
 from .utils.logger import track_node_metrics
 
 from .schemas import AgentState, InitialResponse, ValidatorResponse, DecomposerResponse, RetrievedResult, RerankedResult, SynthesizerResponse, ValidationResult
 from .system_prompts import initial_prompt,validator_prompt, decomposer_prompt, synthesizer_prompt
 from .retriever import reranker_function, retriever
-from .utils.helper_functions import format_reranked_results, compress_reranked_results, compress_retrieved_results
+from .utils.helper_functions import (
+    classify_error_cause,
+    compress_reranked_results,
+    compress_retrieved_results,
+    format_reranked_results,
+)
 
 
 load_dotenv()
 
 
 
+"""
 llm = ChatGoogleGenerativeAI(
     model="gemini-2.5-flash",
     temperature=0.3
+)
+"""
+_groq_api_key = os.getenv("GROQ_API_KEY")
+llm = ChatOpenAI(
+    model="openai/gpt-oss-120b",
+    api_key=SecretStr(_groq_api_key) if _groq_api_key else None,
+    base_url="https://api.groq.com/openai/v1",
 )
 
 @track_node_metrics("InitialAgent")
@@ -62,11 +76,40 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
         print(result)
         print(f"⏱ initial_agent took {time.time() - start:.4f}s")
 
+        msgs = state.get("messages", [])
+        latest_question = msgs[-1].content if msgs else ""
+        base_reset: dict[str, Any] = {
+            "user_question": latest_question,
+            "sub_questions": [],
+            "retrieved_results": Overwrite([]),
+            "reranked_results": Overwrite([]),
+            "error_occurred": False,
+            "error_cause": None,
+            "error_detail": None,
+        }
+
+        if not result.need_retrieval:
+            direct_text = result.response or ""
+            return {
+                **base_reset,
+                "need_retrieval": False,
+                "need_clarification": result.need_clarification,
+                "final_answer": direct_text,
+                "validation_result": {
+                    "is_valid": True,
+                    "confidence_score": 1.0,
+                    "failure_type": "none",
+                    "reason": "Direct response from initial router without retrieval.",
+                },
+                "messages": [AIMessage(content=direct_text)],
+            }
+
         return {
-            "need_retrieval": result.need_retrieval,
+            **base_reset,
+            "need_retrieval": True,
             "need_clarification": result.need_clarification,
-            "user_question": state.get("messages")[-1].content,
-            **({"messages": [AIMessage(content=result.response or "")]} if not result.need_retrieval else {})
+            "final_answer": "",
+            "validation_result": None,
         }
     
     except ValueError as e:
@@ -77,6 +120,11 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
                 "need_retrieval": False,
                 "need_clarification": False,
                 "user_question": "",
+                "final_answer": fallback_msg,
+                "sub_questions": [],
+                "retrieved_results": Overwrite([]),
+                "reranked_results": Overwrite([]),
+                "validation_result": None,
                 "messages": [AIMessage(content=fallback_msg)],
                 "error_occurred": True
             }
@@ -92,7 +140,14 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
             "need_retrieval": True,
             "need_clarification": False,
             "user_question": fallback_msg,
-            "error_occurred": True
+            "final_answer": "",
+            "sub_questions": [],
+            "retrieved_results": Overwrite([]),
+            "reranked_results": Overwrite([]),
+            "validation_result": None,
+            "error_occurred": True,
+            "error_cause": classify_error_cause(e),
+            "error_detail": f"InitialAgent: {e}",
         }
         
 @track_node_metrics("DecomposerAgent")
@@ -124,7 +179,12 @@ def decomposer_agent(state: AgentState) -> dict[str, Any]:
         print(f"⚠️ [Error Boundary] Decomposer failed: {str(e)}. Falling back to direct query.")
         # Fallback: Use the user's original query as the sole sub-question
         fallback_q = state.get("user_question")
-        return {"sub_questions": [fallback_q] if fallback_q else []}
+        return {
+            "sub_questions": [fallback_q] if fallback_q else [],
+            "error_occurred": True,
+            "error_cause": classify_error_cause(e),
+            "error_detail": f"DecomposerAgent: {e}",
+        }
 
 @track_node_metrics("RetrieverAgent")
 def retriever_agent(state: AgentState) -> dict[str, Any]:
@@ -146,9 +206,11 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
         print(f"⚠️ [Error Boundary] Retriever failed for query '{question}': {str(e)}")
         # Fallback: return empty documents so downstream synthesis doesn't crash
         docs = []
+        cause = classify_error_cause(e, default_cause="retrieval_error")
         retrieved_result = RetrievedResult(
             question=question,
-            documents=[]
+            documents=[],
+            error=f"RetrieverAgent ({cause}): {e}",
         )
         
     print(f"⏱ retriever_agent took {time.time() - start:.4f}s")
@@ -220,14 +282,23 @@ def synthesizer_agent(state: AgentState) -> dict:
             result = structured_llm.invoke([system_prompt, message])
             assert isinstance(result, SynthesizerResponse)
             final_answer = result.final_answer
+            synth_error_cause: str | None = state.get("error_cause")
+            synth_error_detail: str | None = state.get("error_detail")
+            synth_error_occurred = bool(state.get("error_occurred", False))
         except Exception as e:
             print(f"⚠️ [Error Boundary] Synthesizer LLM invocation failed: {str(e)}")
             final_answer = "I apologize, but I encountered an error generating the final response based on the retrieved documents."
+            synth_error_cause = classify_error_cause(e)
+            synth_error_detail = f"SynthesizerAgent: {e}"
+            synth_error_occurred = True
 
         print(f"⏱ synthesizer_agent took {time.time() - start:.4f}s")
         return{
             "final_answer": final_answer,
-            "try_no": state.get("try_no", 0) + 1 
+            "try_no": state.get("try_no", 0) + 1,
+            "error_occurred": synth_error_occurred,
+            "error_cause": synth_error_cause,
+            "error_detail": synth_error_detail,
         }
     
     except Exception as e:
@@ -235,7 +306,9 @@ def synthesizer_agent(state: AgentState) -> dict:
         return {
             "final_answer": "An unexpected error occurred while synthesizing your answer.",
             "try_no": state.get("try_no", 0) + 1,
-            "error_occurred": True
+            "error_occurred": True,
+            "error_cause": classify_error_cause(e),
+            "error_detail": f"SynthesizerAgent: {e}",
         }
     
 
@@ -283,7 +356,9 @@ def validator_agent(state: AgentState) -> dict:
                 failure_type=result.failure_type,
                 reason=result.reason
             )
-            error_occurred = False
+            error_occurred = bool(state.get("error_occurred", False))
+            err_cause: str | None = state.get("error_cause")
+            err_detail: str | None = state.get("error_detail")
         except Exception as e:
             print(f"⚠️ [Error Boundary] Validator LLM invocation failed: {str(e)}")
             validation_result = ValidationResult(
@@ -293,11 +368,15 @@ def validator_agent(state: AgentState) -> dict:
                 reason=f"Validator failed due to error: {str(e)}",
             )
             error_occurred = True
+            err_cause = state.get("error_cause") or classify_error_cause(e)
+            err_detail = state.get("error_detail") or f"ValidatorAgent: {e}"
         
         print(f"⏱ validator_agent took {time.time() - start:.4f}s")
         return {
             "validation_result": validation_result,
-            "error_occurred": error_occurred
+            "error_occurred": error_occurred,
+            "error_cause": err_cause,
+            "error_detail": err_detail,
         }
     
     except Exception as e:
@@ -310,7 +389,9 @@ def validator_agent(state: AgentState) -> dict:
                 failure_type="critical_error_fallback",
                 reason=str(e)
             ),
-            "error_occurred": True
+            "error_occurred": True,
+            "error_cause": state.get("error_cause") or classify_error_cause(e),
+            "error_detail": state.get("error_detail") or f"ValidatorAgent: {e}",
         }
 
 

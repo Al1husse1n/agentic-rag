@@ -49,3 +49,39 @@ def compress_reranked_results(reranked_results: list[RerankedResult]) -> dict[st
     print(f"⏱ compress_reranked_results took {time.time() - start:.4f}s")
     return compressed
 
+
+def classify_error_cause(exc: Exception | str, default_cause: str = "llm_error") -> str:
+    """Classify an upstream API, network, or pipeline exception into an escalation cause."""
+    text = str(exc).lower()
+    if any(
+        tok in text
+        for tok in (
+            "429",
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "quota",
+            "resource_exhausted",
+            "tokens per minute",
+        )
+    ):
+        return "rate_limit"
+    if any(
+        tok in text
+        for tok in (
+            "connect",
+            "network",
+            "timeout",
+            "timed out",
+            "dns",
+            "ssl",
+            "socket",
+            "unreachable",
+            "name or service",
+            "apiconnectionerror",
+            "remoteprotocolerror",
+        )
+    ):
+        return "network_error"
+    return default_cause
+

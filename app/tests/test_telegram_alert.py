@@ -178,3 +178,46 @@ async def test_telegram_alert_sends_physical_document_file(tmp_path: Path):
         endpoints = [call.args[0] for call in mock_post.call_args_list]
         assert any("sendMessage" in ep for ep in endpoints)
         assert any("sendDocument" in ep for ep in endpoints)
+
+
+@pytest.mark.asyncio
+async def test_telegram_alert_formats_rate_limit_and_network_causes():
+    """Verify rate_limit and network_error alerts show accurate cause/detail instead of context gap."""
+    mock_resp = AsyncMock(spec=httpx.Response)
+    mock_resp.status_code = 200
+    mock_resp.raise_for_status = MagicMock()
+
+    with patch.object(settings, "TELEGRAM_BOT_TOKEN", "123456:FAKE_TOKEN"), patch.object(
+        settings, "TELEGRAM_ADMIN_CHAT_ID", "-100123456789"
+    ), patch("httpx.AsyncClient.post", new=AsyncMock(return_value=mock_resp)) as mock_post:
+
+        await send_low_confidence_telegram_alert(
+            audit_id=uuid.uuid4(),
+            user_query="ok tell me about ethiopia",
+            ai_response="I apologize, but I encountered an error generating the final response.",
+            confidence_score=0.0,
+            retrieved_sources=[],
+            user_id=None,
+            escalation_cause="rate_limit",
+            error_detail="SynthesizerAgent: Error code 429 - Rate limit reached",
+        )
+        rate_text = mock_post.call_args.kwargs["json"]["text"]
+        assert "Rate Limit Hit" in rate_text
+        assert "Upstream LLM rate limit" in rate_text
+        assert "Error code 429" in rate_text
+        assert "Potential Context Gap" not in rate_text
+        assert "interrupted by upstream error" in rate_text
+
+        await send_low_confidence_telegram_alert(
+            audit_id=uuid.uuid4(),
+            user_query="where is campus",
+            ai_response="Error",
+            confidence_score=0.0,
+            retrieved_sources=[],
+            user_id=None,
+            escalation_cause="network_error",
+            error_detail="RetrieverAgent (network_error): ConnectTimeout",
+        )
+        net_text = mock_post.call_args.kwargs["json"]["text"]
+        assert "Network Error" in net_text
+        assert "ConnectTimeout" in net_text

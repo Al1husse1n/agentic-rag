@@ -9,6 +9,7 @@ from langchain_core.documents import Document
 class RetrievedResult(TypedDict):
     question: str
     documents: list[Document]
+    error: NotRequired[str]
 
 class RerankedResult(TypedDict):
     question: str
@@ -39,6 +40,8 @@ class AgentState(TypedDict):
     need_clarification: NotRequired[bool]
     question: NotRequired[str]                  #used for both retriever and reducer
     error_occurred: NotRequired[bool]
+    error_cause: NotRequired[Optional[str]]
+    error_detail: NotRequired[Optional[str]]
     is_single_question: NotRequired[bool]
     sub_questions: NotRequired[list[str]]
     retrieved_results: NotRequired[Annotated[list[RetrievedResult], operator.add]]          # we may need the pre-reranking candidates for retry logic, debugging, evaluation, fallback if retrieval fails

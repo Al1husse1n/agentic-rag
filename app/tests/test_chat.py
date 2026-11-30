@@ -265,3 +265,222 @@ async def test_chat_query_synchronous_audit_escalation(
     assert persisted.confidence_score == pytest.approx(0.55, abs=1e-3)
     assert persisted.retrieved_sources == mock_sources
 
+
+@pytest.mark.asyncio
+async def test_multi_turn_checkpointer_does_not_repeat_stale_answer_or_sources():
+    """Verify non-retrieval follow-ups on the same thread_id do not repeat Turn 1 final_answer/sources."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.documents import Document
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent.main import build_agent_graph
+    from src.agent.schemas import (
+        DecomposerResponse,
+        InitialResponse,
+        SynthesizerResponse,
+        ValidatorResponse,
+    )
+    from src.api.v1.chat import run_agent_workflow
+
+    turn1_initial = InitialResponse(need_retrieval=True, need_clarification=False, response=None)
+    turn1_decompose = DecomposerResponse(sub_questions=["How do I apply for scholarships?"])
+    turn1_synth = SynthesizerResponse(final_answer="The provided documents do not mention scholarships.")
+    turn1_val = ValidatorResponse(
+        is_valid=True,
+        confidence_score=0.45,
+        failure_type="none",
+        reason="Insufficient evidence.",
+    )
+    turn2_initial = InitialResponse(
+        need_retrieval=False,
+        need_clarification=False,
+        response="You're very welcome! Feel free to ask anything else.",
+    )
+
+    schema_responses = {
+        InitialResponse: [turn1_initial, turn2_initial],
+        DecomposerResponse: [turn1_decompose],
+        SynthesizerResponse: [turn1_synth],
+        ValidatorResponse: [turn1_val],
+    }
+
+    def fake_with_structured_output(schema):
+        runner = MagicMock()
+        runner.invoke.side_effect = lambda *_args, **_kwargs: schema_responses[schema].pop(0)
+        return runner
+
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.side_effect = fake_with_structured_output
+    mock_docs = [Document(page_content="General handbook text.", metadata={"filename": "handbook.pdf"})]
+    mock_retriever = MagicMock()
+    mock_retriever.invoke.return_value = mock_docs
+
+    graph = build_agent_graph(checkpointer=MemorySaver())
+    thread_id = "anon:conv:multi-turn-test"
+
+    with (
+        patch("src.agent.utils.golden_qa.acheck_golden_cache", new=AsyncMock(return_value=None)),
+        patch("src.agent.main.llm", mock_llm),
+        patch("src.agent.main.retriever", mock_retriever),
+        patch("src.agent.main.reranker_function", return_value=mock_docs),
+    ):
+        ans1, conf1, src1 = await run_agent_workflow(
+            query="How do I apply for tuition assistance or scholarships?",
+            agent_graph=graph,
+            thread_id=thread_id,
+        )
+        ans2, conf2, src2 = await run_agent_workflow(
+            query="thank you",
+            agent_graph=graph,
+            thread_id=thread_id,
+        )
+
+    assert ans1 == "The provided documents do not mention scholarships."
+    assert conf1 == pytest.approx(0.45, abs=1e-3)
+    assert len(src1) == 1
+
+    assert ans2 == "You're very welcome! Feel free to ask anything else."
+    assert conf2 == 1.0
+    assert src2 == []
+
+
+@pytest.mark.asyncio
+async def test_chat_stream_emits_progressive_status_without_chroma_jargon(
+    client: httpx.AsyncClient,
+):
+    """Verify SSE /stream emits live node-by-node status updates without exposing backend jargon."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.documents import Document
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent.main import build_agent_graph
+    from src.agent.schemas import (
+        DecomposerResponse,
+        InitialResponse,
+        SynthesizerResponse,
+        ValidatorResponse,
+    )
+    from src.core.main import app
+
+    schema_responses = {
+        InitialResponse: [InitialResponse(need_retrieval=True, need_clarification=False, response=None)],
+        DecomposerResponse: [DecomposerResponse(sub_questions=["Where is admissions?", "What are deadlines?"])],
+        SynthesizerResponse: [SynthesizerResponse(final_answer="Admissions is in Building B.")],
+        ValidatorResponse: [ValidatorResponse(is_valid=True, confidence_score=0.95, failure_type="none", reason="Verified")],
+    }
+
+    def fake_with_structured_output(schema):
+        runner = MagicMock()
+        runner.invoke.side_effect = lambda *_args, **_kwargs: schema_responses[schema].pop(0)
+        return runner
+
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.side_effect = fake_with_structured_output
+    mock_docs = [Document(page_content="Admissions is in Building B.", metadata={"filename": "guide.pdf"})]
+    mock_retriever = MagicMock()
+    mock_retriever.invoke.return_value = mock_docs
+
+    app.state.agent_graph = build_agent_graph(checkpointer=MemorySaver())
+    try:
+        with (
+            patch("src.agent.utils.golden_qa.acheck_golden_cache", new=AsyncMock(return_value=None)),
+            patch("src.agent.main.llm", mock_llm),
+            patch("src.agent.main.retriever", mock_retriever),
+            patch("src.agent.main.reranker_function", return_value=mock_docs),
+        ):
+            response = await client.post(
+                "/api/v1/chat/stream",
+                json={"query": "Where is admissions and what are the deadlines?"},
+            )
+    finally:
+        if hasattr(app.state, "agent_graph"):
+            delattr(app.state, "agent_graph")
+
+    assert response.status_code == 200
+    events = [
+        json.loads(line.strip()[6:])
+        for line in response.text.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    status_events = [e for e in events if e["type"] == "status"]
+    stages = [e["stage"] for e in status_events]
+
+    assert stages == ["understanding", "planning", "searching", "reranking", "synthesizing", "validating"]
+    assert all("chroma" not in e["message"].lower() for e in status_events)
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_still_audits_and_sends_rate_limit_cause(
+    client: httpx.AsyncClient,
+    test_session: AsyncSession,
+):
+    """Verify 429 rate limits still persist AuditLog and dispatch Telegram with escalation_cause='rate_limit'."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.documents import Document
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent.main import build_agent_graph
+    from src.agent.schemas import (
+        DecomposerResponse,
+        InitialResponse,
+        SynthesizerResponse,
+        ValidatorResponse,
+    )
+    from src.core.main import app
+
+    def fake_with_structured_output(schema):
+        runner = MagicMock()
+        if schema is InitialResponse:
+            runner.invoke.return_value = InitialResponse(need_retrieval=True, need_clarification=False, response=None)
+        elif schema is DecomposerResponse:
+            runner.invoke.return_value = DecomposerResponse(sub_questions=["Tell me about Ethiopia"])
+        elif schema is SynthesizerResponse:
+            runner.invoke.side_effect = RuntimeError("Error code: 429 - Rate limit reached for requests")
+        elif schema is ValidatorResponse:
+            runner.invoke.side_effect = RuntimeError("Error code: 429 - Rate limit reached for requests")
+        return runner
+
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.side_effect = fake_with_structured_output
+    mock_docs = [Document(page_content="General note", metadata={"filename": "notes.pdf"})]
+    mock_retriever = MagicMock()
+    mock_retriever.invoke.return_value = mock_docs
+
+    app.state.agent_graph = build_agent_graph(checkpointer=MemorySaver())
+    try:
+        with (
+            patch("src.agent.utils.golden_qa.acheck_golden_cache", new=AsyncMock(return_value=None)),
+            patch("src.agent.main.llm", mock_llm),
+            patch("src.agent.main.retriever", mock_retriever),
+            patch("src.agent.main.reranker_function", return_value=mock_docs),
+            patch("src.api.v1.chat.send_low_confidence_telegram_alert", new=AsyncMock()) as mock_tg,
+        ):
+            response = await client.post(
+                "/api/v1/chat/stream",
+                json={"query": "ok tell me about ethiopia"},
+            )
+    finally:
+        if hasattr(app.state, "agent_graph"):
+            delattr(app.state, "agent_graph")
+
+    assert response.status_code == 200
+    events = [
+        json.loads(line.strip()[6:])
+        for line in response.text.split("\n")
+        if line.strip().startswith("data: ")
+    ]
+    done_event = next(e for e in events if e["type"] == "done")
+    assert done_event["escalated_to_audit"] is True
+    assert done_event["escalation_cause"] == "rate_limit"
+
+    # AuditLog persisted in DB
+    audit_uuid = uuid.UUID(done_event["audit_id"])
+    persisted = (await test_session.execute(select(AuditLog).where(AuditLog.id == audit_uuid))).scalars().first()
+    assert persisted is not None
+
+    # Telegram alert received accurate cause + detail
+    mock_tg.assert_awaited_once()
+    tg_kwargs = mock_tg.call_args.kwargs
+    assert tg_kwargs["escalation_cause"] == "rate_limit"
+    assert "429" in (tg_kwargs["error_detail"] or "")
+

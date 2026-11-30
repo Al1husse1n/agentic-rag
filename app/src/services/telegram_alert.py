@@ -28,12 +28,39 @@ def find_source_file(filename: str, metadata: dict[str, Any] | None = None) -> P
     return None
 
 
+CAUSE_HEADERS: dict[str, tuple[str, str]] = {
+    "rate_limit": (
+        "⏳ Rate Limit Hit — RAG Query Flagged",
+        "Upstream LLM rate limit / quota exceeded",
+    ),
+    "network_error": (
+        "🌐 Network Error — RAG Query Flagged",
+        "Connection or timeout failure reaching upstream service",
+    ),
+    "retrieval_error": (
+        "🗄️ Retrieval Error — RAG Query Flagged",
+        "Vector database or embedding lookup failed",
+    ),
+    "llm_error": (
+        "🔴 LLM / Pipeline Error — RAG Query Flagged",
+        "Model generation or validation failed",
+    ),
+    "low_confidence": (
+        "⚠️ Low-Confidence RAG Query Escalated",
+        "Low confidence (below threshold)",
+    ),
+}
+
+
 def format_sources_summary(
     retrieved_sources: list[dict[str, Any]] | dict[str, Any] | None,
+    escalation_cause: str = "low_confidence",
 ) -> str:
     """Format retrieved source document chunks with filename, page, and excerpt."""
     if not retrieved_sources:
-        return "None (Potential Context Gap detected)"
+        if escalation_cause == "low_confidence":
+            return "None (Potential Context Gap detected)"
+        return "None (Query interrupted by upstream error)"
 
     sources_list: list[dict[str, Any]] = (
         [{"filename": str(k), "content": str(v), "metadata": {}} for k, v in retrieved_sources.items()]
@@ -94,24 +121,33 @@ async def send_low_confidence_telegram_alert(
     confidence_score: float | None,
     retrieved_sources: list[dict[str, Any]] | dict[str, Any] | None = None,
     user_id: UUID | None = None,
+    escalation_cause: str = "low_confidence",
+    error_detail: str | None = None,
 ) -> None:
-    """Send a low-confidence audit alert and source documents to the admin Telegram chat."""
+    """Send an audit alert (low-confidence or error cause) and source documents to Telegram."""
     if not settings.TELEGRAM_BOT_TOKEN or not settings.TELEGRAM_ADMIN_CHAT_ID:
         logger.debug("Telegram alert skipped: TELEGRAM_BOT_TOKEN or TELEGRAM_ADMIN_CHAT_ID not set.")
         return
 
+    header, cause_label = CAUSE_HEADERS.get(
+        escalation_cause,
+        CAUSE_HEADERS["low_confidence"],
+    )
     score_display = f"{confidence_score:.2f}" if confidence_score is not None else "N/A"
     source_count = len(retrieved_sources) if isinstance(retrieved_sources, list) else 0
     user_display = str(user_id) if user_id is not None else "Anonymous / Unauthenticated"
-    sources_summary = format_sources_summary(retrieved_sources)
+    sources_summary = format_sources_summary(retrieved_sources, escalation_cause=escalation_cause)
+    error_block = f"\nError Detail:\n{error_detail[:350]}\n" if error_detail else ""
 
-    # 1. Send the primary alert message with query, answer, and source document citations
+    # 1. Send the primary alert message with cause, query, answer, and source citations
     message = (
-        "⚠️ Low-Confidence RAG Query Escalated\n\n"
+        f"{header}\n\n"
+        f"Cause: {cause_label}\n"
         f"Audit ID: {audit_id}\n"
         f"User ID: {user_display}\n"
         f"Confidence: {score_display}\n"
-        f"Sources Found: {source_count}\n\n"
+        f"Sources Found: {source_count}\n"
+        f"{error_block}\n"
         f"Query:\n{user_query[:400]}\n\n"
         f"Draft Answer:\n{ai_response[:400]}\n\n"
         f"Source Documents:\n{sources_summary}"
