@@ -150,6 +150,7 @@ export function ChatPage() {
               updateMessage(localThreadId, assistantMsgId, (prev) => ({
                 ...prev,
                 escalatedToAudit: true,
+                escalationCause: event.cause ?? prev.escalationCause ?? null,
                 auditId: event.audit_id,
                 escalationMessage: event.message,
               }));
@@ -159,6 +160,7 @@ export function ChatPage() {
                 ...prev,
                 content: prev.content || event.answer,
                 escalatedToAudit: event.escalated_to_audit || prev.escalatedToAudit,
+                escalationCause: event.escalation_cause ?? prev.escalationCause ?? null,
                 disclaimer: event.disclaimer,
                 auditId: event.audit_id ?? prev.auditId,
                 isStreaming: false,

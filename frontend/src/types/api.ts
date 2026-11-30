@@ -28,17 +28,31 @@ export interface RetrievedSourceSnapshot {
   metadata: Record<string, unknown>;
 }
 
+export type EscalationCause =
+  | 'low_confidence'
+  | 'rate_limit'
+  | 'network_error'
+  | 'retrieval_error'
+  | 'llm_error';
+
 export type ChatSSEEvent =
   | { type: 'start'; query: string; conversation_id: string; status: 'processing' }
   | { type: 'status'; stage: string; message: string }
   | { type: 'sources'; count: number; sources: RetrievedSourceSnapshot[] }
   | { type: 'token'; content: string }
-  | { type: 'audit_escalation'; escalated: true; audit_id: string; message: string }
+  | {
+      type: 'audit_escalation';
+      escalated: true;
+      cause?: EscalationCause;
+      audit_id: string;
+      message: string;
+    }
   | {
       type: 'done';
       answer: string;
       conversation_id: string;
       escalated_to_audit: boolean;
+      escalation_cause?: EscalationCause | null;
       disclaimer: string | null;
       audit_id: string | null;
     };
@@ -136,6 +150,7 @@ export interface ChatMessage {
   sources?: RetrievedSourceSnapshot[];
   statusMessage?: string | null;
   escalatedToAudit?: boolean;
+  escalationCause?: EscalationCause | null;
   escalationMessage?: string | null;
   disclaimer?: string | null;
   auditId?: string | null;

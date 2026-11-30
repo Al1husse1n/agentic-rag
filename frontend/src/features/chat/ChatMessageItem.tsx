@@ -48,16 +48,26 @@ export function ChatMessageItem({ message }: { message: ChatMessage }) {
         )}
 
         {/* Escalation / disclaimer notice (never displays numeric score) */}
-        {(message.escalatedToAudit || message.disclaimer || message.escalationMessage) && (
-          <div className="rounded-lg bg-warning text-warning-foreground border border-border px-3 py-2 text-xs flex items-start gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>
-              {message.disclaimer ||
-                message.escalationMessage ||
-                'This question has been flagged for review.'}
-            </span>
-          </div>
-        )}
+        {(message.escalatedToAudit || message.disclaimer || message.escalationMessage) && (() => {
+          const isInfraIssue =
+            message.escalationCause === 'rate_limit' ||
+            message.escalationCause === 'network_error' ||
+            message.escalationCause === 'retrieval_error' ||
+            message.escalationCause === 'llm_error';
+          const toneClasses = isInfraIssue
+            ? 'bg-destructive text-destructive-foreground'
+            : 'bg-warning text-warning-foreground';
+          return (
+            <div className={`rounded-lg ${toneClasses} border border-border px-3 py-2 text-xs flex items-start gap-2`}>
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {message.disclaimer ||
+                  message.escalationMessage ||
+                  'This question has been flagged for review.'}
+              </span>
+            </div>
+          );
+        })()}
 
         {/* Quiet collapsible citations */}
         {sources.length > 0 && (
