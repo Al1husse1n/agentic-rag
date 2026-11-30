@@ -18,11 +18,14 @@ Verifies:
 import uuid
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from src.models.document import DocumentSource
+from src.services.document_indexer import index_document_background
 
 # ---------------------------------------------------------------------------
 # Upload Endpoint Tests (POST /api/v1/documents/upload)
@@ -71,18 +74,20 @@ async def test_upload_valid_docx_and_txt(
     instructor_user: dict[str, Any],
 ):
     """Verify that .docx and .txt formats are accepted."""
-    for filename, content, mime in [
-        ("curriculum.docx", b"PK\x03\x04Mock DOCX binary", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
-        ("faq.txt", b"Plain text FAQ questions and answers.", "text/plain"),
-    ]:
-        response = await client.post(
-            "/api/v1/documents/upload",
-            headers=instructor_user["headers"],
-            files={"file": (filename, content, mime)},
-            data={"category": "General", "audience": "All"},
-        )
-        assert response.status_code == 201
-        assert response.json()["filename"] == filename
+    mock_store = MagicMock()
+    with patch("src.services.document_indexer._get_vector_store", return_value=mock_store):
+        for filename, content, mime in [
+            ("curriculum.docx", b"PK\x03\x04Mock DOCX binary", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            ("faq.txt", b"Plain text FAQ questions and answers.", "text/plain"),
+        ]:
+            response = await client.post(
+                "/api/v1/documents/upload",
+                headers=instructor_user["headers"],
+                files={"file": (filename, content, mime)},
+                data={"category": "General", "audience": "All"},
+            )
+            assert response.status_code == 201
+            assert response.json()["filename"] == filename
 
 
 @pytest.mark.asyncio
@@ -288,3 +293,87 @@ async def test_get_document_by_id_not_found(
 
     assert response.status_code == 404
     assert "not found" in response.json()["detail"].lower()
+
+
+# ---------------------------------------------------------------------------
+# Background Indexing Worker Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_upload_triggers_background_indexing_and_updates_status(
+    client: httpx.AsyncClient,
+    instructor_user: dict[str, Any],
+):
+    """Verify background worker embeds chunks into vector store and sets status='indexed' + chunk_count."""
+    mock_store = MagicMock()
+    content = b"Admissions require official transcripts. " * 40  # ~1600 chars -> 2 chunks
+
+    with patch("src.services.document_indexer._get_vector_store", return_value=mock_store):
+        upload_resp = await client.post(
+            "/api/v1/documents/upload",
+            headers=instructor_user["headers"],
+            files={"file": ("admissions_policy.txt", content, "text/plain")},
+            data={"category": "Admissions", "audience": "Prospective Students"},
+        )
+
+    assert upload_resp.status_code == 201
+    doc_id = upload_resp.json()["id"]
+
+    # After BackgroundTasks finishes, GET /documents/{id} reflects indexed status and chunk_count
+    detail_resp = await client.get(
+        f"/api/v1/documents/{doc_id}",
+        headers=instructor_user["headers"],
+    )
+    assert detail_resp.status_code == 200
+    detail = detail_resp.json()
+    assert detail["status"] == "indexed"
+    assert detail["chunk_count"] >= 2
+
+    mock_store.add_documents.assert_called_once()
+    added_chunks = mock_store.add_documents.call_args[0][0]
+    assert len(added_chunks) == detail["chunk_count"]
+    assert added_chunks[0].metadata["document_id"] == doc_id
+    assert added_chunks[0].metadata["filename"] == "admissions_policy.txt"
+    assert added_chunks[0].metadata["category"] == "Admissions"
+
+
+@pytest.mark.asyncio
+async def test_background_indexer_marks_failed_on_error(
+    test_session: AsyncSession,
+    instructor_user: dict[str, Any],
+    tmp_path: Path,
+):
+    """Verify background worker sets status='failed' when vectorization fails."""
+    bad_file = tmp_path / "broken.pdf"
+    bad_file.write_bytes(b"not a valid pdf")
+
+    doc_id = uuid.uuid4()
+    doc = DocumentSource(
+        id=doc_id,
+        filename="broken.pdf",
+        file_path=str(bad_file),
+        file_size="1.0 KB",
+        chunk_count=0,
+        category="General",
+        audience="All",
+        status="pending",
+        vector_backend="chroma",
+        uploaded_by_id=instructor_user["id"],
+    )
+    test_session.add(doc)
+    await test_session.commit()
+
+    await index_document_background(
+        document_id=doc_id,
+        file_path=bad_file,
+        filename="broken.pdf",
+        category="General",
+        audience="All",
+        vector_backend="chroma",
+    )
+
+    test_session.expire_all()
+    refreshed = (await test_session.execute(select(DocumentSource).where(DocumentSource.id == doc_id))).scalars().first()
+    assert refreshed is not None
+    assert refreshed.status == "failed"
+    assert refreshed.chunk_count == 0

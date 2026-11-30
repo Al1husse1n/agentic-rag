@@ -7,6 +7,7 @@ from uuid import UUID
 import anyio
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Depends,
     File,
     Form,
@@ -24,6 +25,7 @@ from src.schemas.document import (
     DocumentListResponse,
     DocumentResponse,
 )
+from src.services.document_indexer import index_document_background
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +91,7 @@ def format_file_size(bytes_count: int) -> str:
 async def upload_document(
     current_user: CurrentUser,
     db: SessionDep,
+    background_tasks: BackgroundTasks,
     file: Annotated[UploadFile, File(description="Source document file (.pdf, .docx, or .txt)")],
     metadata: Annotated[DocumentCreate, Depends(get_document_create_data)],
     _: None = Depends(require_permission("documents:write")),
@@ -197,6 +200,15 @@ async def upload_document(
         db_document.id,
         db_document.file_size,
         db_document.category,
+    )
+    background_tasks.add_task(
+        index_document_background,
+        document_id=db_document.id,
+        file_path=file_location,
+        filename=db_document.filename,
+        category=db_document.category,
+        audience=db_document.audience,
+        vector_backend=db_document.vector_backend,
     )
     return db_document
 
