@@ -18,7 +18,6 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.base import BaseCheckpointSaver 
 from  langchain_openai import ChatOpenAI       
 from pydantic import BaseModel, Field, SecretStr
-from .utils.logger import track_node_metrics
 
 from .schemas import AgentState, InitialResponse, ValidatorResponse, DecomposerResponse, RetrievedResult, RerankedResult, SynthesizerResponse, ValidationResult
 from .system_prompts import initial_prompt,validator_prompt, decomposer_prompt, synthesizer_prompt
@@ -48,7 +47,6 @@ llm = ChatOpenAI(
     base_url="https://api.groq.com/openai/v1",
 )
 
-@track_node_metrics("InitialAgent")
 def initial_agent(state: AgentState) -> dict[str, Any]:
     try:
         start = time.time()
@@ -150,7 +148,6 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
             "error_detail": f"InitialAgent: {e}",
         }
         
-@track_node_metrics("DecomposerAgent")
 def decomposer_agent(state: AgentState) -> dict[str, Any]:
     try:
         start = time.time()
@@ -186,7 +183,6 @@ def decomposer_agent(state: AgentState) -> dict[str, Any]:
             "error_detail": f"DecomposerAgent: {e}",
         }
 
-@track_node_metrics("RetrieverAgent")
 def retriever_agent(state: AgentState) -> dict[str, Any]:
     start = time.time()
     print(">>> Retriever Agent called")
@@ -219,7 +215,6 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
     }
 
 
-@track_node_metrics("RerankerAgent")
 def reranker_agent(state: AgentState) -> dict:
     start = time.time()
     print(">>> Reranker Agent called")
@@ -241,7 +236,6 @@ def reranker_agent(state: AgentState) -> dict:
     return {"reranked_results": all_reranked_results}
 
 
-@track_node_metrics("SynthesizerAgent")
 def synthesizer_agent(state: AgentState) -> dict:
     try:
         start = time.time()
@@ -312,7 +306,6 @@ def synthesizer_agent(state: AgentState) -> dict:
         }
     
 
-@track_node_metrics("ValidatorAgent")
 def validator_agent(state: AgentState) -> dict:
     try:
         start = time.time()
