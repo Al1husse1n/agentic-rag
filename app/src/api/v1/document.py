@@ -25,7 +25,7 @@ from src.schemas.document import (
     DocumentListResponse,
     DocumentResponse,
 )
-from src.services.document_indexer import index_document_background
+from src.services.document_indexer import adelete_document_vectors, index_document_background
 
 logger = logging.getLogger(__name__)
 
@@ -254,19 +254,8 @@ async def list_documents(
     )
 
 
-@router.get(
-    "/{document_id}",
-    response_model=DocumentResponse,
-    summary="Get Document by ID",
-    description="Fetches a single document's metadata and ingestion status by its unique UUID identifier.",
-)
-async def get_document_by_id(
-    document_id: UUID,
-    db: SessionDep,
-    current_user: CurrentUser,
-    _: None = Depends(require_permission("documents:read")),
-) -> DocumentSource:
-    
+async def _get_document_or_404(document_id: UUID, db: SessionDep) -> DocumentSource:
+    """Fetch a DocumentSource record by ID or raise 404 / 500."""
     try:
         stmt = select(DocumentSource).where(DocumentSource.id == document_id)
         result = await db.execute(stmt)
@@ -284,4 +273,102 @@ async def get_document_by_id(
             detail=f"Document with ID '{document_id}' was not found.",
         )
 
+    return document
+
+
+@router.get(
+    "/{document_id}",
+    response_model=DocumentResponse,
+    summary="Get Document by ID",
+    description="Fetches a single document's metadata and ingestion status by its unique UUID identifier.",
+)
+async def get_document_by_id(
+    document_id: UUID,
+    db: SessionDep,
+    current_user: CurrentUser,
+    _: None = Depends(require_permission("documents:read")),
+) -> DocumentSource:
+    return await _get_document_or_404(document_id, db)
+
+
+@router.delete(
+    "/{document_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete Document and Vector Chunks",
+    description="Deletes vector embeddings by document_id, removes the physical file from disk, and deletes the DB record.",
+)
+async def delete_document(
+    document_id: UUID,
+    db: SessionDep,
+    current_user: CurrentUser,
+    _: None = Depends(require_permission("documents:write")),
+) -> None:
+    document = await _get_document_or_404(document_id, db)
+
+    await adelete_document_vectors(document_id=document.id, vector_backend=document.vector_backend)
+
+    file_path = Path(document.file_path)
+    try:
+        await db.delete(document)
+        await db.commit()
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.exception("Failed deleting document %s from database", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to delete document record from database.",
+        ) from exc
+
+    if file_path.is_file():
+        file_path.unlink(missing_ok=True)
+
+    logger.info("Deleted document '%s' (ID: %s) by user %s", document.filename, document_id, current_user.id)
+
+
+@router.post(
+    "/{document_id}/reindex",
+    response_model=DocumentResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Re-index Document",
+    description="Clears existing vector chunks for document_id and schedules background re-indexing.",
+)
+async def reindex_document(
+    document_id: UUID,
+    db: SessionDep,
+    background_tasks: BackgroundTasks,
+    current_user: CurrentUser,
+    _: None = Depends(require_permission("documents:write")),
+) -> DocumentSource:
+    document = await _get_document_or_404(document_id, db)
+    file_path = Path(document.file_path)
+
+    if not file_path.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Source file for document '{document_id}' is missing from disk.",
+        )
+
+    document.status = "pending"
+    document.chunk_count = 0
+    try:
+        await db.commit()
+        await db.refresh(document)
+    except SQLAlchemyError as exc:
+        await db.rollback()
+        logger.exception("Failed resetting document %s for re-indexing", document_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to reset document status for re-indexing.",
+        ) from exc
+
+    background_tasks.add_task(
+        index_document_background,
+        document_id=document.id,
+        file_path=file_path,
+        filename=document.filename,
+        category=document.category,
+        audience=document.audience,
+        vector_backend=document.vector_backend,
+    )
+    logger.info("Scheduled re-index for document '%s' (ID: %s)", document.filename, document_id)
     return document

@@ -102,6 +102,27 @@ def _load_and_split_document(
     return chunks
 
 
+def delete_document_vectors(document_id: UUID, vector_backend: str = "chroma") -> None:
+    """Remove all vector chunks belonging to a given document_id."""
+    if vector_backend.lower() != "chroma":
+        raise ValueError(f"Unsupported vector_backend '{vector_backend}'; only 'chroma' is configured.")
+
+    vector_store = _get_vector_store()
+    try:
+        vector_store.delete(where={"document_id": str(document_id)})
+    except Exception as exc:
+        logger.warning(
+            "Vector delete for document_id=%s raised %s (continuing cleanup)",
+            document_id,
+            exc,
+        )
+
+
+async def adelete_document_vectors(document_id: UUID, vector_backend: str = "chroma") -> None:
+    """Async wrapper to remove vector chunks for a document without blocking the event loop."""
+    await anyio.to_thread.run_sync(delete_document_vectors, document_id, vector_backend)
+
+
 def _index_sync(
     file_path: Path,
     document_id: UUID,
@@ -121,6 +142,7 @@ def _index_sync(
         category=category,
         audience=audience,
     )
+    delete_document_vectors(document_id, vector_backend=vector_backend)
     vector_store = _get_vector_store()
     vector_store.add_documents(chunks)
     return len(chunks)

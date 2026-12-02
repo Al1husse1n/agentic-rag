@@ -377,3 +377,135 @@ async def test_background_indexer_marks_failed_on_error(
     assert refreshed is not None
     assert refreshed.status == "failed"
     assert refreshed.chunk_count == 0
+
+
+# ---------------------------------------------------------------------------
+# Delete & Re-index Endpoints Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_delete_document_permission_denied_for_student(
+    client: httpx.AsyncClient,
+    student_user: dict[str, Any],
+):
+    """Verify a student without documents:write receives 403 Forbidden on DELETE."""
+    resp = await client.delete(
+        f"/api/v1/documents/{uuid.uuid4()}",
+        headers=student_user["headers"],
+    )
+    assert resp.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_delete_document_removes_vectors_file_and_db_record(
+    client: httpx.AsyncClient,
+    instructor_user: dict[str, Any],
+    isolate_upload_directory: Path,
+):
+    """Verify DELETE /documents/{id} removes vector chunks, disk file, and DB row."""
+    mock_store = MagicMock()
+    with patch("src.services.document_indexer._get_vector_store", return_value=mock_store):
+        upload_resp = await client.post(
+            "/api/v1/documents/upload",
+            headers=instructor_user["headers"],
+            files={"file": ("outdated_handbook.txt", b"Old policy text.", "text/plain")},
+            data={"category": "General", "audience": "All"},
+        )
+        assert upload_resp.status_code == 201
+        doc_id = upload_resp.json()["id"]
+
+        stored_files = list(isolate_upload_directory.glob("*_outdated_handbook.txt"))
+        assert len(stored_files) == 1
+
+        # Instructor deletes document
+        del_resp = await client.delete(
+            f"/api/v1/documents/{doc_id}",
+            headers=instructor_user["headers"],
+        )
+        assert del_resp.status_code == 204
+
+    mock_store.delete.assert_any_call(where={"document_id": doc_id})
+    assert list(isolate_upload_directory.glob("*_outdated_handbook.txt")) == []
+
+    get_resp = await client.get(
+        f"/api/v1/documents/{doc_id}",
+        headers=instructor_user["headers"],
+    )
+    assert get_resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_reindex_document_clears_old_chunks_and_reindexes(
+    client: httpx.AsyncClient,
+    instructor_user: dict[str, Any],
+    test_session: AsyncSession,
+    tmp_path: Path,
+):
+    """Verify POST /documents/{id}/reindex clears old chunks and re-runs indexing."""
+    src_file = tmp_path / "updated_policy.txt"
+    src_file.write_text("Updated tuition policy details for 2026.", encoding="utf-8")
+
+    doc_id = uuid.uuid4()
+    doc = DocumentSource(
+        id=doc_id,
+        filename="updated_policy.txt",
+        file_path=str(src_file),
+        file_size="1.0 KB",
+        chunk_count=0,
+        category="Fees & Aid",
+        audience="All",
+        status="failed",
+        vector_backend="chroma",
+        uploaded_by_id=instructor_user["id"],
+    )
+    test_session.add(doc)
+    await test_session.commit()
+
+    mock_store = MagicMock()
+    with patch("src.services.document_indexer._get_vector_store", return_value=mock_store):
+        reindex_resp = await client.post(
+            f"/api/v1/documents/{doc_id}/reindex",
+            headers=instructor_user["headers"],
+        )
+
+    assert reindex_resp.status_code == 202
+    mock_store.delete.assert_called_once_with(where={"document_id": str(doc_id)})
+    mock_store.add_documents.assert_called_once()
+
+    detail_resp = await client.get(
+        f"/api/v1/documents/{doc_id}",
+        headers=instructor_user["headers"],
+    )
+    assert detail_resp.status_code == 200
+    assert detail_resp.json()["status"] == "indexed"
+    assert detail_resp.json()["chunk_count"] >= 1
+
+
+@pytest.mark.asyncio
+async def test_reindex_document_missing_file_returns_404(
+    client: httpx.AsyncClient,
+    instructor_user: dict[str, Any],
+    test_session: AsyncSession,
+):
+    """Verify POST /documents/{id}/reindex returns 404 if physical file is missing."""
+    doc_id = uuid.uuid4()
+    doc = DocumentSource(
+        id=doc_id,
+        filename="ghost.txt",
+        file_path="/nonexistent/path/ghost.txt",
+        file_size="1.0 KB",
+        chunk_count=0,
+        category="General",
+        audience="All",
+        status="failed",
+        vector_backend="chroma",
+        uploaded_by_id=instructor_user["id"],
+    )
+    test_session.add(doc)
+    await test_session.commit()
+
+    resp = await client.post(
+        f"/api/v1/documents/{doc_id}/reindex",
+        headers=instructor_user["headers"],
+    )
+    assert resp.status_code == 404
