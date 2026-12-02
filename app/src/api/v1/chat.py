@@ -216,7 +216,7 @@ async def run_agent_workflow(
     agent_graph: Any,
     thread_id: str,
     category: str | None = None,
-    vector_backend: str = "chroma",
+    vector_backend: str = "pgvector",
     on_status: Callable[[str, str], Awaitable[None]] | None = None,
     escalation_context: dict[str, Any] | None = None,
 ) -> tuple[str, float, list[dict[str, Any]]]:
@@ -378,7 +378,7 @@ async def chat_sse_event_stream(
     user_id: UUID | None,
     background_tasks: BackgroundTasks,
     category: str | None = None,
-    vector_backend: str = "chroma",
+    vector_backend: str = "pgvector",
     request_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Asynchronous generator that produces SSE events during chat processing."""

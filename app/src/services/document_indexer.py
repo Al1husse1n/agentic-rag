@@ -17,11 +17,13 @@ from uuid import UUID
 import anyio
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_core.documents import Document
+from langchain_postgres import PGVector
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 import src.core.database as db_module
+from src.core.config import settings
 from src.models.document import DocumentSource
 
 logger = logging.getLogger(__name__)
@@ -31,7 +33,7 @@ CHUNK_OVERLAP = 100
 
 
 def _get_vector_store() -> Any:
-    """Lazily load the shared ChromaDB vector store instance."""
+    """Lazily load the shared vector store instance."""
     from src.agent.retriever import vector_store
 
     return vector_store
@@ -102,14 +104,34 @@ def _load_and_split_document(
     return chunks
 
 
-def delete_document_vectors(document_id: UUID, vector_backend: str = "chroma") -> None:
+SUPPORTED_VECTOR_BACKENDS = {"pgvector", "chroma"}
+
+
+def delete_document_vectors(document_id: UUID, vector_backend: str = "pgvector") -> None:
     """Remove all vector chunks belonging to a given document_id."""
-    if vector_backend.lower() != "chroma":
-        raise ValueError(f"Unsupported vector_backend '{vector_backend}'; only 'chroma' is configured.")
+    if vector_backend.lower() not in SUPPORTED_VECTOR_BACKENDS:
+        raise ValueError(f"Unsupported vector_backend '{vector_backend}'.")
 
     vector_store = _get_vector_store()
     try:
-        vector_store.delete(where={"document_id": str(document_id)})
+        if isinstance(vector_store, PGVector):
+            delete_sql = text(
+                "DELETE FROM langchain_pg_embedding e "
+                "USING langchain_pg_collection c "
+                "WHERE e.collection_id = c.uuid "
+                "AND c.name = :collection_name "
+                "AND e.cmetadata->>'document_id' = :doc_id"
+            )
+            with vector_store._engine.begin() as conn:  # type: ignore[union-attr]
+                conn.execute(
+                    delete_sql,
+                    {
+                        "collection_name": settings.VECTOR_COLLECTION_NAME,
+                        "doc_id": str(document_id),
+                    },
+                )
+        else:
+            vector_store.delete(where={"document_id": str(document_id)})
     except Exception as exc:
         logger.warning(
             "Vector delete for document_id=%s raised %s (continuing cleanup)",
@@ -118,7 +140,7 @@ def delete_document_vectors(document_id: UUID, vector_backend: str = "chroma") -
         )
 
 
-async def adelete_document_vectors(document_id: UUID, vector_backend: str = "chroma") -> None:
+async def adelete_document_vectors(document_id: UUID, vector_backend: str = "pgvector") -> None:
     """Async wrapper to remove vector chunks for a document without blocking the event loop."""
     await anyio.to_thread.run_sync(delete_document_vectors, document_id, vector_backend)
 
@@ -132,8 +154,8 @@ def _index_sync(
     vector_backend: str,
 ) -> int:
     """Synchronous worker step: parse, chunk, and embed into the vector store."""
-    if vector_backend.lower() != "chroma":
-        raise ValueError(f"Unsupported vector_backend '{vector_backend}'; only 'chroma' is configured.")
+    if vector_backend.lower() not in SUPPORTED_VECTOR_BACKENDS:
+        raise ValueError(f"Unsupported vector_backend '{vector_backend}'.")
 
     chunks = _load_and_split_document(
         file_path=file_path,

@@ -8,8 +8,7 @@ from operator import add as add_messages
 from langgraph.prebuilt import ToolNode
 from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings      
 from langchain_community.document_loaders import PyPDFLoader           
-from langchain_text_splitters import RecursiveCharacterTextSplitter     
-from langchain_chroma import Chroma                     
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.tools import tool
 import cohere
 from langchain_core.documents import Document

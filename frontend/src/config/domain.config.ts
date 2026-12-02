@@ -20,7 +20,7 @@ export const domainConfig: DomainConfig = {
   knowledgeBaseLabel: 'Course Materials',
   categories: ['Admissions', 'Fees & Aid', 'Curriculum', 'Academic Calendar'],
   enableCategoryFilter: true,
-  defaultVectorBackend: 'chroma',
+  defaultVectorBackend: 'pgvector',
   defaultConfidenceThreshold: 0.7,
   enableStreamingFallback: true,
   suggestedPrompts: [

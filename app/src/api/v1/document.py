@@ -60,11 +60,11 @@ def get_document_create_data(
     vector_backend: Annotated[
         str,
         Form(
-            description="Target vector database backend (e.g., chroma, pinecone, pgvector)",
+            description="Target vector database backend (e.g., pgvector, chroma, pinecone)",
             min_length=1,
             max_length=50,
         ),
-    ] = "chroma",
+    ] = "pgvector",
 ) -> DocumentCreate:
 
     return DocumentCreate(

@@ -30,7 +30,7 @@ class DocumentSource(Base):
     
     # Pipeline State Tracking
     status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False, index=True)  # "pending", "vectorizing", "indexed", "failed"
-    vector_backend: Mapped[str] = mapped_column(String(50), default="chroma", nullable=False)  # "chroma", "pinecone", or "pgvector"
+    vector_backend: Mapped[str] = mapped_column(String(50), default="pgvector", nullable=False)  # "pgvector", "chroma", or "pinecone"
 
     #foreign keys
     uploaded_by_id: Mapped[uuid.UUID] = mapped_column(

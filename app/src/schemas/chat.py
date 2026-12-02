@@ -7,7 +7,7 @@ class ChatQueryRequest(BaseModel):
     query: str = Field(..., min_length=2, max_length=2000, description="User or student query question")
     conversation_id: UUID | None = Field(default=None, description="Existing conversation ID; omit to start a new thread")
     category: str | None = Field(default=None, description="Optional document category filter (e.g., Admissions)")
-    vector_backend: str = Field(default="chroma", description="Vector database backend to query")
+    vector_backend: str = Field(default="pgvector", description="Vector database backend to query")
     confidence_threshold: float = Field(
         default=0.70,
         ge=0.0,

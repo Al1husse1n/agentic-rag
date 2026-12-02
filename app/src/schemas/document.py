@@ -16,7 +16,7 @@ class DocumentCreate(BaseModel):
 
     category: str = Field(..., description="e.g., Admissions, Fees & Aid, Curriculum")
     audience: str = Field(default="General Public", description="Target audience group")
-    vector_backend: str = Field(default="chroma", description="Vector database backend")
+    vector_backend: str = Field(default="pgvector", description="Vector database backend")
 
 
 class DocumentResponse(BaseModel):
