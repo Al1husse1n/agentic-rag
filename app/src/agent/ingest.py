@@ -18,27 +18,27 @@ print(">>> Starting document ingestion pipeline...")
 
 try:
     if not pdf_path.exists():
-        raise FileNotFoundError(f"❌ PDF file not found at: {pdf_path}")
+        raise FileNotFoundError(f"PDF file not found at: {pdf_path}")
 
     if Path(persist_dir).exists():
         print(f">>> Clearing existing ChromaDB directory at: {persist_dir}")
         try:
             shutil.rmtree(persist_dir)
         except PermissionError as pe:
-            print(f"⚠️ Warning: Database files are locked by another process ({pe}). Please close other running scripts and retry.")
+            print(f"[Warning] Database files are locked by another process ({pe}). Please close other running scripts and retry.")
             raise
 
     print(f">>> Loading PDF from: {pdf_path}")
     pdf_loader = PyPDFLoader(str(pdf_path))
     pages = pdf_loader.load()
-    print(f"✓ Loaded {len(pages)} pages successfully.")
+    print(f"Loaded {len(pages)} pages successfully.")
 
     text_splitter = RecursiveCharacterTextSplitter(
         chunk_size=1000,
         chunk_overlap=100
     )
     pages_split = text_splitter.split_documents(pages)
-    print(f"✓ Split document into {len(pages_split)} chunks.")
+    print(f"Split document into {len(pages_split)} chunks.")
 
     embeddings = GoogleGenerativeAIEmbeddings(
         model="gemini-embedding-001",
@@ -54,10 +54,10 @@ try:
         collection_name="ethiopia"
     )
 
-    print(f"✓ ChromaDB successfully indexed and persisted in {time.time() - start_time:.4f}s")
+    print(f"ChromaDB successfully indexed and persisted in {time.time() - start_time:.4f}s")
 
 except Exception as e:
-    print(f"❌ Ingestion pipeline failed: {str(e)}")
+    print(f"Ingestion pipeline failed: {str(e)}")
     raise
 
 

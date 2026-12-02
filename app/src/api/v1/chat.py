@@ -28,6 +28,7 @@ from langchain_core.messages import HumanMessage
 
 from src.api.deps import OptionalCurrentUser
 from src.core.database import AsyncSessionLocal
+from src.core.logging import conversation_id_ctx, request_id_ctx
 from src.models.audit import AuditLog
 from src.schemas.chat import (
     ChatQueryRequest,
@@ -370,127 +371,130 @@ async def chat_sse_event_stream(
     background_tasks: BackgroundTasks,
     category: str | None = None,
     vector_backend: str = "chroma",
+    request_id: str | None = None,
 ) -> AsyncGenerator[str, None]:
     """Asynchronous generator that produces SSE events during chat processing."""
-    # Connection start event
-    yield format_sse({
-        "type": "start",
-        "query": query,
-        "conversation_id": str(conversation_id),
-        "status": "processing",
-    })
-    await asyncio.sleep(0.01)
-
-    
-    yield format_sse({
-        "type": "status",
-        "stage": "understanding",
-        "message": "Understanding your question…",
-    })
-
-    status_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
-    escalation_context: dict[str, Any] = {}
-
-    async def _push_status(stage: str, message: str) -> None:
-        await status_queue.put((stage, message))
-
-    async def _run_workflow_task() -> tuple[str, float, list[dict[str, Any]]]:
-        try:
-            return await run_agent_workflow(
-                query=query,
-                agent_graph=agent_graph,
-                thread_id=thread_id,
-                category=category,
-                vector_backend=vector_backend,
-                on_status=_push_status,
-                escalation_context=escalation_context,
-            )
-        finally:
-            await status_queue.put(None)
-
-    workflow_task = asyncio.create_task(_run_workflow_task())
+    req_token = request_id_ctx.set(request_id) if request_id else None
+    conv_token = conversation_id_ctx.set(str(conversation_id))
     try:
-        while True:
-            item = await status_queue.get()
-            if item is None:
-                break
-            stage, message = item
+        yield format_sse({
+            "type": "start",
+            "query": query,
+            "conversation_id": str(conversation_id),
+            "status": "processing",
+        })
+        await asyncio.sleep(0.01)
+
+        yield format_sse({
+            "type": "status",
+            "stage": "understanding",
+            "message": "Understanding your question…",
+        })
+
+        status_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+        escalation_context: dict[str, Any] = {}
+
+        async def _push_status(stage: str, message: str) -> None:
+            await status_queue.put((stage, message))
+
+        async def _run_workflow_task() -> tuple[str, float, list[dict[str, Any]]]:
+            try:
+                return await run_agent_workflow(
+                    query=query,
+                    agent_graph=agent_graph,
+                    thread_id=thread_id,
+                    category=category,
+                    vector_backend=vector_backend,
+                    on_status=_push_status,
+                    escalation_context=escalation_context,
+                )
+            finally:
+                await status_queue.put(None)
+
+        workflow_task = asyncio.create_task(_run_workflow_task())
+        try:
+            while True:
+                item = await status_queue.get()
+                if item is None:
+                    break
+                stage, message = item
+                yield format_sse({
+                    "type": "status",
+                    "stage": stage,
+                    "message": message,
+                })
+
+            ai_response, confidence_score, retrieved_sources = await workflow_task
+        except asyncio.CancelledError:
+            workflow_task.cancel()
+            raise
+
+        if retrieved_sources:
             yield format_sse({
-                "type": "status",
-                "stage": stage,
-                "message": message,
+                "type": "sources",
+                "count": len(retrieved_sources),
+                "sources": retrieved_sources,
             })
+            await asyncio.sleep(0.01)
 
-        ai_response, confidence_score, retrieved_sources = await workflow_task
-    except asyncio.CancelledError:
-        workflow_task.cancel()
-        raise
-    
+        words = ai_response.split(" ")
+        for idx, word in enumerate(words):
+            chunk = word + (" " if idx < len(words) - 1 else "")
+            yield format_sse({"type": "token", "content": chunk})
+            await asyncio.sleep(0.01)
 
-    if retrieved_sources:
-        yield format_sse({
-            "type": "sources",
-            "count": len(retrieved_sources),
-            "sources": retrieved_sources,
-        })
-        await asyncio.sleep(0.01)
-
-   
-    words = ai_response.split(" ")
-    for idx, word in enumerate(words):
-        chunk = word + (" " if idx < len(words) - 1 else "")
-        yield format_sse({"type": "token", "content": chunk})
-        await asyncio.sleep(0.01)
-
-
-    should_escalate, cause, error_detail, disclaimer_msg = _resolve_escalation_decision(
-        confidence_score=confidence_score,
-        confidence_threshold=confidence_threshold,
-        escalation_context=escalation_context,
-    )
-    audit_id: UUID | None = None
-
-    if should_escalate:
-        audit_id = uuid.uuid4()
-        logger.warning(
-            "Flagging query '%s' for audit (audit_id=%s, cause=%s, confidence=%.2f).",
-            query,
-            audit_id,
-            cause,
-            confidence_score,
-        )
-
-        background_tasks.add_task(
-            log_audit_background,
-            user_query=query,
-            ai_response=ai_response,
+        should_escalate, cause, error_detail, disclaimer_msg = _resolve_escalation_decision(
             confidence_score=confidence_score,
-            retrieved_sources=retrieved_sources,
-            user_id=user_id,
-            status="pending",
-            audit_id=audit_id,
-            escalation_cause=cause,
-            error_detail=error_detail,
+            confidence_threshold=confidence_threshold,
+            escalation_context=escalation_context,
         )
+        audit_id: UUID | None = None
+
+        if should_escalate:
+            audit_id = uuid.uuid4()
+            logger.warning(
+                "Flagging query '%s' for audit (audit_id=%s, cause=%s, confidence=%.2f).",
+                query,
+                audit_id,
+                cause,
+                confidence_score,
+            )
+
+            background_tasks.add_task(
+                log_audit_background,
+                user_query=query,
+                ai_response=ai_response,
+                confidence_score=confidence_score,
+                retrieved_sources=retrieved_sources,
+                user_id=user_id,
+                status="pending",
+                audit_id=audit_id,
+                escalation_cause=cause,
+                error_detail=error_detail,
+            )
+
+            yield format_sse({
+                "type": "audit_escalation",
+                "escalated": True,
+                "cause": cause,
+                "audit_id": str(audit_id),
+                "message": disclaimer_msg,
+            })
+            await asyncio.sleep(0.01)
 
         yield format_sse({
-            "type": "audit_escalation",
-            "escalated": True,
-            "cause": cause,
-            "audit_id": str(audit_id),
-            "message": disclaimer_msg,
+            "type": "done",
+            "answer": ai_response,
+            "conversation_id": str(conversation_id),
+            "escalated_to_audit": should_escalate,
+            "escalation_cause": cause if should_escalate else None,
+            "disclaimer": disclaimer_msg if should_escalate else None,
+            "audit_id": str(audit_id) if audit_id else None,
         })
-        await asyncio.sleep(0.01)
-
-    yield format_sse({
-        "type": "done",
-        "answer": ai_response,
-        "conversation_id": str(conversation_id),
-        "escalated_to_audit": should_escalate,
-        "escalation_cause": cause if should_escalate else None,
-        "disclaimer": disclaimer_msg if should_escalate else None,
-        "audit_id": str(audit_id) if audit_id else None,
-    })
+    finally:
+        conversation_id_ctx.reset(conv_token)
+        if req_token is not None:
+            request_id_ctx.reset(req_token)
 
 
 
@@ -526,6 +530,7 @@ async def chat_stream_endpoint(
         background_tasks=background_tasks,
         category=payload.category,
         vector_backend=payload.vector_backend,
+        request_id=request_id_ctx.get(),
     )
 
     headers = {
@@ -562,55 +567,58 @@ async def chat_query_endpoint(
     thread_id = build_thread_id(user_id=user_id, conversation_id=conversation_id)
     threshold = payload.confidence_threshold or DEFAULT_AUDIT_CONFIDENCE_THRESHOLD
 
-    escalation_context: dict[str, Any] = {}
-    ai_response, confidence_score, retrieved_sources = await run_agent_workflow(
-        query=payload.query,
-        agent_graph=getattr(request.app.state, "agent_graph", None),
-        thread_id=thread_id,
-        category=payload.category,
-        vector_backend=payload.vector_backend,
-        escalation_context=escalation_context,
-    )
-
-    should_escalate, cause, error_detail, disclaimer_msg = _resolve_escalation_decision(
-        confidence_score=confidence_score,
-        confidence_threshold=threshold,
-        escalation_context=escalation_context,
-    )
-    audit_id: UUID | None = None
-
-    if should_escalate:
-        audit_id = uuid.uuid4()
-        background_tasks.add_task(
-            log_audit_background,
-            user_query=payload.query,
-            ai_response=ai_response,
-            confidence_score=confidence_score,
-            retrieved_sources=retrieved_sources,
-            user_id=user_id,
-            status="pending",
-            audit_id=audit_id,
-            escalation_cause=cause,
-            error_detail=error_detail,
-        )
-
-    # Format source citations
-    citations: list[SourceCitation] = [
-        SourceCitation(
-            filename=src.get("filename", "unknown"),
+    conv_token = conversation_id_ctx.set(str(conversation_id))
+    try:
+        escalation_context: dict[str, Any] = {}
+        ai_response, confidence_score, retrieved_sources = await run_agent_workflow(
+            query=payload.query,
+            agent_graph=getattr(request.app.state, "agent_graph", None),
+            thread_id=thread_id,
             category=payload.category,
-            similarity_score=confidence_score,
-            content_snippet=src.get("content", "")[:200] if src.get("content") else None,
+            vector_backend=payload.vector_backend,
+            escalation_context=escalation_context,
         )
-        for src in retrieved_sources
-    ]
 
-    return ChatQueryResponse(
-        answer=ai_response,
-        conversation_id=conversation_id,
-        sources=citations,
-        confidence_score=confidence_score,
-        escalated_to_audit=should_escalate,
-        audit_id=audit_id,
-        disclaimer=disclaimer_msg if should_escalate else None,
-    )
+        should_escalate, cause, error_detail, disclaimer_msg = _resolve_escalation_decision(
+            confidence_score=confidence_score,
+            confidence_threshold=threshold,
+            escalation_context=escalation_context,
+        )
+        audit_id: UUID | None = None
+
+        if should_escalate:
+            audit_id = uuid.uuid4()
+            background_tasks.add_task(
+                log_audit_background,
+                user_query=payload.query,
+                ai_response=ai_response,
+                confidence_score=confidence_score,
+                retrieved_sources=retrieved_sources,
+                user_id=user_id,
+                status="pending",
+                audit_id=audit_id,
+                escalation_cause=cause,
+                error_detail=error_detail,
+            )
+
+        citations: list[SourceCitation] = [
+            SourceCitation(
+                filename=src.get("filename", "unknown"),
+                category=payload.category,
+                similarity_score=confidence_score,
+                content_snippet=src.get("content", "")[:200] if src.get("content") else None,
+            )
+            for src in retrieved_sources
+        ]
+
+        return ChatQueryResponse(
+            answer=ai_response,
+            conversation_id=conversation_id,
+            sources=citations,
+            confidence_score=confidence_score,
+            escalated_to_audit=should_escalate,
+            audit_id=audit_id,
+            disclaimer=disclaimer_msg if should_escalate else None,
+        )
+    finally:
+        conversation_id_ctx.reset(conv_token)

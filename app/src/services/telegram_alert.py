@@ -30,23 +30,23 @@ def find_source_file(filename: str, metadata: dict[str, Any] | None = None) -> P
 
 CAUSE_HEADERS: dict[str, tuple[str, str]] = {
     "rate_limit": (
-        "⏳ Rate Limit Hit — RAG Query Flagged",
+        "[RATE LIMIT] Rate Limit Hit — RAG Query Flagged",
         "Upstream LLM rate limit / quota exceeded",
     ),
     "network_error": (
-        "🌐 Network Error — RAG Query Flagged",
+        "[NETWORK ERROR] Network Error — RAG Query Flagged",
         "Connection or timeout failure reaching upstream service",
     ),
     "retrieval_error": (
-        "🗄️ Retrieval Error — RAG Query Flagged",
+        "[RETRIEVAL ERROR] Retrieval Error — RAG Query Flagged",
         "Vector database or embedding lookup failed",
     ),
     "llm_error": (
-        "🔴 LLM / Pipeline Error — RAG Query Flagged",
+        "[LLM ERROR] LLM / Pipeline Error — RAG Query Flagged",
         "Model generation or validation failed",
     ),
     "low_confidence": (
-        "⚠️ Low-Confidence RAG Query Escalated",
+        "[LOW CONFIDENCE] Low-Confidence RAG Query Escalated",
         "Low confidence (below threshold)",
     ),
 }
@@ -181,7 +181,7 @@ async def send_low_confidence_telegram_alert(
                 file_path = find_source_file(filename, metadata)
                 if file_path:
                     sent_files.add(filename)
-                    caption = f"📄 Source Document: {filename}\nAudit ID: {audit_id}"
+                    caption = f"Source Document: {filename}\nAudit ID: {audit_id}"
                     await send_telegram_document_file(
                         bot_token=settings.TELEGRAM_BOT_TOKEN,
                         chat_id=settings.TELEGRAM_ADMIN_CHAT_ID,

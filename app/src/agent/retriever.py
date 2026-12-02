@@ -14,9 +14,9 @@ load_dotenv()
 
 
 if not os.getenv("GOOGLE_API_KEY"):
-    raise ValueError("❌ CRITICAL: GOOGLE_API_KEY is missing from environment variables.")
+    raise ValueError("CRITICAL: GOOGLE_API_KEY is missing from environment variables.")
 if not os.getenv("COHERE_API_KEY"):
-    raise ValueError("❌ CRITICAL: COHERE_API_KEY is missing from environment variables.")
+    raise ValueError("CRITICAL: COHERE_API_KEY is missing from environment variables.")
 
 embeddings = GoogleGenerativeAIEmbeddings(
     model="gemini-embedding-001",
@@ -30,7 +30,7 @@ try:
         embedding_function=embeddings
     )
     print(">>> Loaded existing ChromaDB successfully")
-    print(f"⏱ ChromaDB loading took {time.time() - chroma_start:.4f}s")
+    print(f"[Timing] ChromaDB loading took {time.time() - chroma_start:.4f}s")
 
 except Exception as e:
     print(f"Error loading Chroma DB: {e}")
@@ -60,10 +60,10 @@ def reranker_function(query: str, documents: list[Document]) -> list[Document]:
         )
 
         reranked = [documents[result.index] for result in results.results]
-        print(f"⏱ reranker_function took {time.time() - start:.4f}s")
+        print(f"[Timing] reranker_function took {time.time() - start:.4f}s")
         return reranked
     
     except Exception as e:
-        print(f"⚠️ [Error Boundary] Cohere reranking failed: {str(e)}. Falling back to standard retrieval order.")
+        print(f"[Error Boundary] Cohere reranking failed: {str(e)}. Falling back to standard retrieval order.")
         # Fallback: Return the top documents as-is so the graph can continue uninterrupted
         return documents[:3]

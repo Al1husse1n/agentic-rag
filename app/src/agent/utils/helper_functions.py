@@ -26,7 +26,7 @@ def format_reranked_results(
         sections.append(section)
 
     result_str = "\n\n".join(sections)
-    print(f"⏱ format_reranked_results took {time.time() - start:.4f}s")
+    print(f"[Timing] format_reranked_results took {time.time() - start:.4f}s")
     return result_str
 
 
@@ -36,7 +36,7 @@ def compress_retrieved_results(retrieved_results: list[RetrievedResult]) -> dict
         result["question"]: [doc.page_content for doc in result["documents"]]
         for result in retrieved_results
     }
-    print(f"⏱ compress_retrieved_results took {time.time() - start:.4f}s")
+    print(f"[Timing] compress_retrieved_results took {time.time() - start:.4f}s")
     return compressed
 
 
@@ -46,7 +46,7 @@ def compress_reranked_results(reranked_results: list[RerankedResult]) -> dict[st
         result["question"]: [doc.page_content for doc in result["documents"]]
         for result in reranked_results
     }
-    print(f"⏱ compress_reranked_results took {time.time() - start:.4f}s")
+    print(f"[Timing] compress_reranked_results took {time.time() - start:.4f}s")
     return compressed
 
 

@@ -234,7 +234,7 @@ async def seed_root_admin(
 async def main() -> None:
     """Execute the end-to-end database seeding process."""
     logger.info("==================================================")
-    logger.info("🚀 Starting Database Seeding & RBAC Initialization")
+    logger.info("Starting Database Seeding & RBAC Initialization")
     logger.info("==================================================")
 
     async with AsyncSessionLocal() as session:
@@ -252,7 +252,7 @@ async def main() -> None:
             await session.commit()
 
             logger.info("==================================================")
-            logger.info("✅ Database Seeding Completed Successfully!")
+            logger.info("Database Seeding Completed Successfully!")
             logger.info("--------------------------------------------------")
             logger.info("Root Admin Email:    %s", admin.email_address)
             logger.info("Root Admin Name:     %s", admin.full_name)
@@ -263,7 +263,7 @@ async def main() -> None:
 
         except Exception as exc:
             await session.rollback()
-            logger.exception("❌ Database seeding failed: %s", exc)
+            logger.exception("Database seeding failed: %s", exc)
             sys.exit(1)
 
     await engine.dispose()

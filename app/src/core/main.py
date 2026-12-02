@@ -1,13 +1,20 @@
 import asyncio
+import logging
 import sys
+import time
+import uuid
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from src.api.router import api_router
 from src.core.checkpointer import lifespan
+from src.core.logging import conversation_id_ctx, request_id_ctx, setup_logging
+
+setup_logging()
+logger = logging.getLogger(__name__)
 
 
 app = FastAPI(
@@ -24,14 +31,36 @@ app = FastAPI(
 )
 
 
-# Allows frontend development servers (e.g. Vite on localhost:5173 or Next.js on localhost:3000)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Adjust for production domain restrictions
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def request_logging_middleware(request: Request, call_next):
+    req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+    req_token = request_id_ctx.set(req_id)
+    conv_token = conversation_id_ctx.set(None)
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception:
+        duration_ms = (time.perf_counter() - start) * 1000
+        logger.exception("%s %s -> 500 (%.1fms)", request.method, request.url.path, duration_ms)
+        raise
+    finally:
+        request_id_ctx.reset(req_token)
+        conversation_id_ctx.reset(conv_token)
+
+    duration_ms = (time.perf_counter() - start) * 1000
+    response.headers["X-Request-ID"] = req_id
+    logger.info("%s %s -> %s (%.1fms)", request.method, request.url.path, response.status_code, duration_ms)
+    return response
+
 
 app.include_router(api_router)
 

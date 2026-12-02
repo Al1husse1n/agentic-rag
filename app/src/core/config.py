@@ -17,6 +17,8 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     TELEGRAM_BOT_TOKEN: str | None = None
     TELEGRAM_ADMIN_CHAT_ID: str | None = None
+    LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "console"
 
 
 settings = Settings()       # type: ignore[call-arg]

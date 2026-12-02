@@ -52,7 +52,7 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
         start = time.time()
         print(">>> Initial Agent called")
         if not initial_prompt:
-            print("⚠️ [Config Warning] initial_prompt is missing. Falling back to default.")
+            print("[Config Warning] initial_prompt is missing. Falling back to default.")
             system_prompt = SystemMessage(content="You are a helpful assistant for Ethiopian higher education.")  # need impovement
         else:
             system_prompt = SystemMessage(content=initial_prompt)
@@ -65,14 +65,14 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
             result = structured_llm.invoke(messages)
             assert isinstance(result, InitialResponse)
         except Exception as e:
-            print(f"⚠️ [Error Boundary] Structured output or API failure: {str(e)}")
+            print(f"[Error Boundary] Structured output or API failure: {str(e)}")
             result = InitialResponse(
                 need_retrieval=True,       # Default safe fallback
                 need_clarification=False,  
             )
 
         print(result)
-        print(f"⏱ initial_agent took {time.time() - start:.4f}s")
+        print(f"[Timing] initial_agent took {time.time() - start:.4f}s")
 
         msgs = state.get("messages", [])
         latest_question = msgs[-1].content if msgs else ""
@@ -127,11 +127,11 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
                 "error_occurred": True
             }
 
-        print(f"⚠️ [ValueError in InitialAgent]: {str(e)}")
+        print(f"[ValueError in InitialAgent]: {str(e)}")
         raise
 
     except Exception as e:
-        print(f"⚠️ [Critical Error in InitialAgent]: {str(e)}")
+        print(f"[Critical Error in InitialAgent]: {str(e)}")
         msgs = state.get("messages", [])
         fallback_msg = getattr(msgs[-1], "content", "Hello") if msgs else "Hello"
         return {
@@ -164,16 +164,16 @@ def decomposer_agent(state: AgentState) -> dict[str, Any]:
             assert isinstance(result, DecomposerResponse)
         
         except Exception as e:
-            print(f"⚠️ [Error Boundary] Structured output or API failure: {str(e)}")
+            print(f"[Error Boundary] Structured output or API failure: {str(e)}")
             raise         
 
-        print(f"⏱ decomposer_agent took {time.time() - start:.4f}s")
+        print(f"[Timing] decomposer_agent took {time.time() - start:.4f}s")
         return{
             "sub_questions": result.sub_questions
         }
 
     except Exception as e:
-        print(f"⚠️ [Error Boundary] Decomposer failed: {str(e)}. Falling back to direct query.")
+        print(f"[Error Boundary] Decomposer failed: {str(e)}. Falling back to direct query.")
         # Fallback: Use the user's original query as the sole sub-question
         fallback_q = state.get("user_question")
         return {
@@ -188,7 +188,7 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
     print(">>> Retriever Agent called")
     question = state.get("question")
     if not question:
-        print("⚠️ [Retriever Warning] Missing question in state.")
+        print("[Retriever Warning] Missing question in state.")
         return {
             "retrieved_results": []
         }
@@ -199,7 +199,7 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
             documents=docs
         )
     except Exception as e:
-        print(f"⚠️ [Error Boundary] Retriever failed for query '{question}': {str(e)}")
+        print(f"[Error Boundary] Retriever failed for query '{question}': {str(e)}")
         # Fallback: return empty documents so downstream synthesis doesn't crash
         docs = []
         cause = classify_error_cause(e, default_cause="retrieval_error")
@@ -209,7 +209,7 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
             error=f"RetrieverAgent ({cause}): {e}",
         )
         
-    print(f"⏱ retriever_agent took {time.time() - start:.4f}s")
+    print(f"[Timing] retriever_agent took {time.time() - start:.4f}s")
     return {
         "retrieved_results": [retrieved_result]
     }
@@ -226,13 +226,13 @@ def reranker_agent(state: AgentState) -> dict:
         try:
             reranked_docs = reranker_function(question, docs) if (docs and question) else docs
         except Exception as e:
-            print(f"⚠️ [Error Boundary] Reranker failed for '{question}': {e}")
+            print(f"[Error Boundary] Reranker failed for '{question}': {e}")
             reranked_docs = docs
         all_reranked_results.append(
             RerankedResult(question=question, documents=reranked_docs)
         )
 
-    print(f"⏱ reranker_agent took {time.time() - start:.4f}s")
+    print(f"[Timing] reranker_agent took {time.time() - start:.4f}s")
     return {"reranked_results": all_reranked_results}
 
 
@@ -280,13 +280,13 @@ def synthesizer_agent(state: AgentState) -> dict:
             synth_error_detail: str | None = state.get("error_detail")
             synth_error_occurred = bool(state.get("error_occurred", False))
         except Exception as e:
-            print(f"⚠️ [Error Boundary] Synthesizer LLM invocation failed: {str(e)}")
+            print(f"[Error Boundary] Synthesizer LLM invocation failed: {str(e)}")
             final_answer = "I apologize, but I encountered an error generating the final response based on the retrieved documents."
             synth_error_cause = classify_error_cause(e)
             synth_error_detail = f"SynthesizerAgent: {e}"
             synth_error_occurred = True
 
-        print(f"⏱ synthesizer_agent took {time.time() - start:.4f}s")
+        print(f"[Timing] synthesizer_agent took {time.time() - start:.4f}s")
         return{
             "final_answer": final_answer,
             "try_no": state.get("try_no", 0) + 1,
@@ -296,7 +296,7 @@ def synthesizer_agent(state: AgentState) -> dict:
         }
     
     except Exception as e:
-        print(f"⚠️ [Critical Error in SynthesizerAgent]: {str(e)}")
+        print(f"[Critical Error in SynthesizerAgent]: {str(e)}")
         return {
             "final_answer": "An unexpected error occurred while synthesizing your answer.",
             "try_no": state.get("try_no", 0) + 1,
@@ -353,7 +353,7 @@ def validator_agent(state: AgentState) -> dict:
             err_cause: str | None = state.get("error_cause")
             err_detail: str | None = state.get("error_detail")
         except Exception as e:
-            print(f"⚠️ [Error Boundary] Validator LLM invocation failed: {str(e)}")
+            print(f"[Error Boundary] Validator LLM invocation failed: {str(e)}")
             validation_result = ValidationResult(
                 is_valid=True,
                 confidence_score=0.0,  # Zero confidence since validation couldn't run
@@ -364,7 +364,7 @@ def validator_agent(state: AgentState) -> dict:
             err_cause = state.get("error_cause") or classify_error_cause(e)
             err_detail = state.get("error_detail") or f"ValidatorAgent: {e}"
         
-        print(f"⏱ validator_agent took {time.time() - start:.4f}s")
+        print(f"[Timing] validator_agent took {time.time() - start:.4f}s")
         return {
             "validation_result": validation_result,
             "error_occurred": error_occurred,
@@ -373,7 +373,7 @@ def validator_agent(state: AgentState) -> dict:
         }
     
     except Exception as e:
-        print(f"⚠️ [Critical Error in ValidatorAgent]: {str(e)}")
+        print(f"[Critical Error in ValidatorAgent]: {str(e)}")
         # Safe emergency fallback state return
         return {
             "validation_result": ValidationResult(
@@ -403,7 +403,7 @@ def reset_decomposer_node(state: AgentState) -> dict:
 def reset_retriever_node(state:AgentState) -> dict:
     start = time.time()
     print(">>> Resetting stale retrieval state for retry...")
-    print(f"⏱ reset_retriever_node took {time.time() - start:.4f}s")
+    print(f"[Timing] reset_retriever_node took {time.time() - start:.4f}s")
     return{
         "retrieved_results": Overwrite([]),
         "reranked_results": Overwrite([])
@@ -412,7 +412,7 @@ def reset_retriever_node(state:AgentState) -> dict:
 def reset_rerank_node(state: AgentState) -> dict:
     start = time.time()
     print(">>> Resetting stale rerank state for retry...")
-    print(f"⏱ reset_rerank_node took {time.time() - start:.4f}s")
+    print(f"[Timing] reset_rerank_node took {time.time() - start:.4f}s")
     return {
         "reranked_results": Overwrite([])
     }
@@ -424,7 +424,7 @@ def retrieve_fan_out(state: AgentState):
     
     # Emergency fallback if sub_questions is empty or missing
     if not sub_questions:
-        print("⚠️ [Fan-Out Warning] No sub_questions found. Falling back to single user query.")
+        print("[Fan-Out Warning] No sub_questions found. Falling back to single user query.")
         fallback_q = state.get("user_question", "General query")
         sub_questions = [fallback_q]
         
