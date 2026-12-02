@@ -1,0 +1,43 @@
+[
+  {
+    "inputs": {
+      "question": "Hello, how can you help me?"
+    },
+    "outputs": {
+      "expected_answer": "I am an educational assistant that can answer questions about higher education policies, admissions, academic calendars, registration, grading, and course materials."
+    }
+  },
+  {
+    "inputs": {
+      "question": "What is the purpose of the Ethiopian higher education placement and admission process?"
+    },
+    "outputs": {
+      "expected_answer": "The placement and admission process assigns eligible students to higher education institutions and programs based on national entrance exam results, institutional capacity, and program criteria."
+    }
+  },
+  {
+    "inputs": {
+      "question": "What happens if a student fails to meet the minimum academic standing or CGPA requirement?"
+    },
+    "outputs": {
+      "expected_answer": "Students who fall below the minimum required CGPA or academic standing are placed on academic warning, probation, or dismissal depending on institutional regulations and consecutive semesters below threshold."
+    }
+  },
+  {
+    "inputs": {
+      "question": "How does course add and drop work during a semester?"
+    },
+    "outputs": {
+      "expected_answer": "Students can add or drop courses within the designated add/drop window at the start of the semester with academic advisor or registrar approval."
+    }
+  },
+  {
+    "inputs": {
+      "question": "What is the current live stock price of Apple Inc.?"
+    },
+    "outputs": {
+      "expected_answer": "I do not have information about live stock prices in the provided documents."
+    }
+  }
+]
+
