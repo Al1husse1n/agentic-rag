@@ -484,3 +484,37 @@ async def test_rate_limit_still_audits_and_sends_rate_limit_cause(
     assert tg_kwargs["escalation_cause"] == "rate_limit"
     assert "429" in (tg_kwargs["error_detail"] or "")
 
+
+def test_resilient_structured_llm_retries_and_falls_back_to_gemini():
+    """Verify primary LLM 429 failure retries and fails over to fallback_llm."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.runnables import RunnableLambda
+    import src.agent.main as agent_main
+    from src.agent.schemas import InitialResponse
+
+    primary_attempts = 0
+
+    def failing_primary(_msgs):
+        nonlocal primary_attempts
+        primary_attempts += 1
+        raise RuntimeError("Error code: 429 - Rate limit reached")
+
+    expected = InitialResponse(need_retrieval=False, need_clarification=False, response="Handled by Gemini.")
+    mock_primary = MagicMock()
+    mock_primary.with_structured_output.return_value = RunnableLambda(failing_primary)
+
+    mock_fallback = MagicMock()
+    mock_fallback.with_structured_output.return_value = RunnableLambda(lambda _msgs: expected)
+
+    with (
+        patch.object(agent_main, "primary_llm", mock_primary),
+        patch.object(agent_main, "llm", mock_primary),
+        patch.object(agent_main, "fallback_llm", mock_fallback),
+    ):
+        runnable = agent_main._get_resilient_structured_llm(InitialResponse)
+        out = runnable.invoke([])
+
+    assert primary_attempts == 2
+    assert out == expected
+

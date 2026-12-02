@@ -34,18 +34,36 @@ load_dotenv()
 
 
 
-"""
-llm = ChatGoogleGenerativeAI(
-    model="gemini-2.5-flash",
-    temperature=0.3
-)
-"""
 _groq_api_key = os.getenv("GROQ_API_KEY")
-llm = ChatOpenAI(
+primary_llm = ChatOpenAI(
     model="openai/gpt-oss-120b",
     api_key=SecretStr(_groq_api_key) if _groq_api_key else None,
     base_url="https://api.groq.com/openai/v1",
+    max_retries=0,
 )
+fallback_llm = ChatGoogleGenerativeAI(
+    model="gemini-2.5-flash",
+    temperature=0.3,
+    max_retries=0,
+)
+llm = primary_llm
+
+
+def _get_resilient_structured_llm(schema: type[BaseModel]) -> Any:
+    """Return a structured-output runnable with retry and Gemini Flash fallback."""
+    primary_runnable = llm.with_structured_output(schema)
+    if llm is not primary_llm:
+        return primary_runnable
+
+    retrying_primary = primary_runnable.with_retry(
+        stop_after_attempt=2,
+        wait_exponential_jitter=True,
+    )
+    fallback_runnable = fallback_llm.with_structured_output(schema).with_retry(
+        stop_after_attempt=2,
+        wait_exponential_jitter=True,
+    )
+    return retrying_primary.with_fallbacks([fallback_runnable])
 
 def initial_agent(state: AgentState) -> dict[str, Any]:
     try:
@@ -61,7 +79,7 @@ def initial_agent(state: AgentState) -> dict[str, Any]:
         if not messages:
             raise ValueError("State contains no messages for initial processing.")
         try:
-            structured_llm = llm.with_structured_output(InitialResponse)
+            structured_llm = _get_resilient_structured_llm(InitialResponse)
             result = structured_llm.invoke(messages)
             assert isinstance(result, InitialResponse)
         except Exception as e:
@@ -159,7 +177,7 @@ def decomposer_agent(state: AgentState) -> dict[str, Any]:
 
         messages = [system_prompt] + list(state.get("messages", [])[-5:])
         try:
-            structured_llm = llm.with_structured_output(DecomposerResponse)
+            structured_llm = _get_resilient_structured_llm(DecomposerResponse)
             result = structured_llm.invoke(messages)
             assert isinstance(result, DecomposerResponse)
         
@@ -272,7 +290,7 @@ def synthesizer_agent(state: AgentState) -> dict:
 
         try:
 
-            structured_llm = llm.with_structured_output(SynthesizerResponse)
+            structured_llm = _get_resilient_structured_llm(SynthesizerResponse)
             result = structured_llm.invoke([system_prompt, message])
             assert isinstance(result, SynthesizerResponse)
             final_answer = result.final_answer
@@ -340,7 +358,7 @@ def validator_agent(state: AgentState) -> dict:
         """)
 
         try:
-            structured_llm = llm.with_structured_output(ValidatorResponse)    
+            structured_llm = _get_resilient_structured_llm(ValidatorResponse)    
             result = structured_llm.invoke([system_prompt, message])
             assert isinstance(result, ValidatorResponse)
             validation_result = ValidationResult(
