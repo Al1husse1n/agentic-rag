@@ -10,6 +10,7 @@ import cohere
 from langchain_core.documents import Document
 from pathlib import Path
 import pypdf
+from src.core.config import settings
 load_dotenv()
 
 
@@ -25,8 +26,8 @@ embeddings = GoogleGenerativeAIEmbeddings(
 try:
     chroma_start = time.time()
     vector_store = Chroma(
-        persist_directory=r"C:\Users\Lenovo\Desktop\Ali\RAG Template\agentic-rag\Main\database",
-        collection_name="ethiopia",
+        persist_directory=settings.CHROMA_PERSIST_DIR,
+        collection_name=settings.CHROMA_COLLECTION_NAME,
         embedding_function=embeddings
     )
     print(">>> Loaded existing ChromaDB successfully")
@@ -40,6 +41,17 @@ retriever = vector_store.as_retriever(
     search_type="similarity",
     search_kwargs={"k":10}
 )
+
+
+def retrieve_documents(
+    query: str,
+    category: str | None = None,
+    k: int = 10,
+) -> list[Document]:
+    """Retrieve candidate chunks from ChromaDB, optionally filtered by document category."""
+    if category:
+        return vector_store.similarity_search(query, k=k, filter={"category": category})
+    return retriever.invoke(query)
 
 #reranker
 co = cohere.ClientV2(

@@ -39,6 +39,7 @@ class AgentState(TypedDict):
     need_retrieval: NotRequired[bool]
     need_clarification: NotRequired[bool]
     question: NotRequired[str]                  #used for both retriever and reducer
+    category: NotRequired[Optional[str]]
     error_occurred: NotRequired[bool]
     error_cause: NotRequired[Optional[str]]
     error_detail: NotRequired[Optional[str]]

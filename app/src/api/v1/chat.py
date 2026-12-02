@@ -255,6 +255,7 @@ async def run_agent_workflow(
             "messages": [HumanMessage(content=query)],
             "max_try": 3,
             "try_no": 0,
+            "category": category,
             "final_answer": "",
             "validation_result": None,
             "sub_questions": [],

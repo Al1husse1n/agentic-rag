@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from .schemas import AgentState, InitialResponse, ValidatorResponse, DecomposerResponse, RetrievedResult, RerankedResult, SynthesizerResponse, ValidationResult
 from .system_prompts import initial_prompt,validator_prompt, decomposer_prompt, synthesizer_prompt
-from .retriever import reranker_function, retriever
+from .retriever import reranker_function, retrieve_documents, retriever
 from .utils.helper_functions import (
     classify_error_cause,
     compress_reranked_results,
@@ -211,7 +211,11 @@ def retriever_agent(state: AgentState) -> dict[str, Any]:
             "retrieved_results": []
         }
     try:
-        docs = retriever.invoke(question) 
+        category = state.get("category")
+        if category:
+            docs = retrieve_documents(question, category=category)
+        else:
+            docs = retriever.invoke(question)
         retrieved_result = RetrievedResult(
             question=question,
             documents=docs
@@ -446,10 +450,11 @@ def retrieve_fan_out(state: AgentState):
         fallback_q = state.get("user_question", "General query")
         sub_questions = [fallback_q]
         
+    category = state.get("category")
     return [
         Send(
             "retriever",
-            {"question": question}
+            {"question": question, "category": category},
         )
         for question in sub_questions
     ]

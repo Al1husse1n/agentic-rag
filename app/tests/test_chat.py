@@ -518,3 +518,61 @@ def test_resilient_structured_llm_retries_and_falls_back_to_gemini():
     assert primary_attempts == 2
     assert out == expected
 
+
+@pytest.mark.asyncio
+async def test_category_filter_flows_from_workflow_to_chroma_retriever():
+    """Verify ChatQueryRequest.category propagates through AgentState into retrieve_documents."""
+    from unittest.mock import MagicMock
+
+    from langchain_core.documents import Document
+    from langgraph.checkpoint.memory import MemorySaver
+    from src.agent.main import build_agent_graph
+    from src.agent.retriever import retrieve_documents
+    from src.agent.schemas import (
+        DecomposerResponse,
+        InitialResponse,
+        SynthesizerResponse,
+        ValidatorResponse,
+    )
+    from src.api.v1.chat import run_agent_workflow
+
+    schema_responses = {
+        InitialResponse: [InitialResponse(need_retrieval=True, need_clarification=False, response=None)],
+        DecomposerResponse: [DecomposerResponse(sub_questions=["What is the application deadline?"])],
+        SynthesizerResponse: [SynthesizerResponse(final_answer="Deadline is June 1.")],
+        ValidatorResponse: [ValidatorResponse(is_valid=True, confidence_score=0.95, failure_type="none", reason="Verified")],
+    }
+
+    def fake_with_structured_output(schema):
+        runner = MagicMock()
+        runner.invoke.side_effect = lambda *_args, **_kwargs: schema_responses[schema].pop(0)
+        return runner
+
+    mock_llm = MagicMock()
+    mock_llm.with_structured_output.side_effect = fake_with_structured_output
+    mock_docs = [Document(page_content="Admissions deadline is June 1.", metadata={"filename": "adm.pdf", "category": "Admissions"})]
+
+    graph = build_agent_graph(checkpointer=MemorySaver())
+    with (
+        patch("src.agent.utils.golden_qa.acheck_golden_cache", new=AsyncMock(return_value=None)),
+        patch("src.agent.main.llm", mock_llm),
+        patch("src.agent.main.retrieve_documents", return_value=mock_docs) as mock_retrieve_docs,
+        patch("src.agent.main.reranker_function", return_value=mock_docs),
+    ):
+        ans, conf, _ = await run_agent_workflow(
+            query="What is the application deadline?",
+            agent_graph=graph,
+            thread_id="anon:conv:category-test",
+            category="Admissions",
+        )
+
+    assert ans == "Deadline is June 1."
+    assert conf == 0.95
+    mock_retrieve_docs.assert_called_once_with("What is the application deadline?", category="Admissions")
+
+    with patch("src.agent.retriever.vector_store") as mock_vs:
+        mock_vs.similarity_search.return_value = mock_docs
+        filtered = retrieve_documents("deadline", category="Admissions", k=5)
+        assert filtered == mock_docs
+        mock_vs.similarity_search.assert_called_once_with("deadline", k=5, filter={"category": "Admissions"})
+
