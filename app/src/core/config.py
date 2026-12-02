@@ -19,6 +19,10 @@ class Settings(BaseSettings):
     TELEGRAM_ADMIN_CHAT_ID: str | None = None
     LOG_LEVEL: str = "INFO"
     LOG_FORMAT: str = "console"
+    UPSTASH_REDIS_URL: str | None = None
+    RATE_LIMIT_ENABLED: bool = True
+    CHAT_RATE_LIMIT_AUTH: str = "30/minute"
+    CHAT_RATE_LIMIT_ANON: str = "10/minute"
 
 
 settings = Settings()       # type: ignore[call-arg]

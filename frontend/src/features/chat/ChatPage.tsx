@@ -184,6 +184,13 @@ export function ChatPage() {
           statusMessage: null,
           content: prev.content || 'Generation stopped.',
         }));
+      } else if (err instanceof ApiError && err.status === 429) {
+        updateMessage(localThreadId, assistantMsgId, (prev) => ({
+          ...prev,
+          isStreaming: false,
+          statusMessage: null,
+          error: 'Too many requests. Please wait a moment before sending another message.',
+        }));
       } else if (!receivedAnyToken && domainConfig.enableStreamingFallback) {
         // Fallback to synchronous /api/v1/chat/query
         try {

@@ -29,6 +29,7 @@ from langchain_core.messages import HumanMessage
 from src.api.deps import OptionalCurrentUser
 from src.core.database import AsyncSessionLocal
 from src.core.logging import conversation_id_ctx, request_id_ctx
+from src.core.rate_limit import get_chat_rate_limit, get_chat_rate_limit_key, limiter
 from src.models.audit import AuditLog
 from src.schemas.chat import (
     ChatQueryRequest,
@@ -508,6 +509,7 @@ async def chat_sse_event_stream(
         "and securely persisted in Neon PostgreSQL."
     ),
 )
+@limiter.shared_limit(get_chat_rate_limit, scope="chat", key_func=get_chat_rate_limit_key)
 async def chat_stream_endpoint(
     request: Request,
     payload: ChatQueryRequest,
@@ -555,6 +557,7 @@ async def chat_stream_endpoint(
     summary="Synchronous Chat Query",
     description="Standard request-response chat query endpoint for headless or non-streaming clients.",
 )
+@limiter.shared_limit(get_chat_rate_limit, scope="chat", key_func=get_chat_rate_limit_key)
 async def chat_query_endpoint(
     request: Request,
     payload: ChatQueryRequest,

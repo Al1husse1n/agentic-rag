@@ -9,9 +9,12 @@ if sys.platform == "win32":
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from src.api.router import api_router
 from src.core.checkpointer import lifespan
 from src.core.logging import conversation_id_ctx, request_id_ctx, setup_logging
+from src.core.rate_limit import limiter
 
 setup_logging()
 logger = logging.getLogger(__name__)
@@ -29,6 +32,8 @@ app = FastAPI(
     openapi_url="/openapi.json",
     lifespan=lifespan,
 )
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore[arg-type]
 
 
 app.add_middleware(
