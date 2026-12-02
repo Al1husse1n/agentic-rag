@@ -3,6 +3,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ENV_PATH = Path(__file__).resolve().parent.parent.parent / ".env"
+DEFAULT_CHROMA_DIR = str(Path(__file__).resolve().parent.parent.parent.parent / "Main" / "database")
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -23,6 +24,8 @@ class Settings(BaseSettings):
     RATE_LIMIT_ENABLED: bool = True
     CHAT_RATE_LIMIT_AUTH: str = "30/minute"
     CHAT_RATE_LIMIT_ANON: str = "10/minute"
+    CHROMA_PERSIST_DIR: str = DEFAULT_CHROMA_DIR
+    CHROMA_COLLECTION_NAME: str = "ethiopia"
 
 
 settings = Settings()       # type: ignore[call-arg]

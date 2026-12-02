@@ -7,12 +7,13 @@ from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_community.document_loaders import PyPDFLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_chroma import Chroma
+from src.core.config import settings
 
 load_dotenv()
 
 BASE_DIR = Path(__file__).resolve().parent
 pdf_path = BASE_DIR / "ethiopia_rag_practice.pdf"
-persist_dir = r"C:\Users\Lenovo\Desktop\Ali\RAG Template\agentic-rag\Main\database"
+persist_dir = settings.CHROMA_PERSIST_DIR
 
 print(">>> Starting document ingestion pipeline...")
 
@@ -51,7 +52,7 @@ try:
         documents=pages_split,
         embedding=embeddings,
         persist_directory=persist_dir,
-        collection_name="ethiopia"
+        collection_name=settings.CHROMA_COLLECTION_NAME
     )
 
     print(f"ChromaDB successfully indexed and persisted in {time.time() - start_time:.4f}s")
