@@ -37,6 +37,12 @@ from src.schemas.chat import (
     SourceCitation,
 )
 
+from src.services.guardrails import (
+    PROMPT_INJECTION_REFUSAL_MESSAGE,
+    detect_prompt_injection,
+    redact_pii,
+    sanitize_output,
+)
 from src.services.telegram_alert import send_low_confidence_telegram_alert
 
 logger = logging.getLogger(__name__)
@@ -378,9 +384,37 @@ async def chat_sse_event_stream(
     req_token = request_id_ctx.set(request_id) if request_id else None
     conv_token = conversation_id_ctx.set(str(conversation_id))
     try:
+        is_injection, injection_rule = detect_prompt_injection(query)
+        if is_injection:
+            logger.warning("Blocked prompt injection in SSE stream (rule=%s)", injection_rule)
+            yield format_sse({
+                "type": "start",
+                "query": "[BLOCKED]",
+                "conversation_id": str(conversation_id),
+                "status": "processing",
+            })
+            yield format_sse({
+                "type": "token",
+                "content": PROMPT_INJECTION_REFUSAL_MESSAGE,
+            })
+            yield format_sse({
+                "type": "done",
+                "answer": PROMPT_INJECTION_REFUSAL_MESSAGE,
+                "conversation_id": str(conversation_id),
+                "escalated_to_audit": False,
+                "escalation_cause": None,
+                "disclaimer": None,
+                "audit_id": None,
+            })
+            return
+
+        sanitized_query, pii_types = redact_pii(query)
+        if pii_types:
+            logger.info("Redacted input PII types before LLM/logging: %s", pii_types)
+
         yield format_sse({
             "type": "start",
-            "query": query,
+            "query": sanitized_query,
             "conversation_id": str(conversation_id),
             "status": "processing",
         })
@@ -401,7 +435,7 @@ async def chat_sse_event_stream(
         async def _run_workflow_task() -> tuple[str, float, list[dict[str, Any]]]:
             try:
                 return await run_agent_workflow(
-                    query=query,
+                    query=sanitized_query,
                     agent_graph=agent_graph,
                     thread_id=thread_id,
                     category=category,
@@ -430,6 +464,8 @@ async def chat_sse_event_stream(
             workflow_task.cancel()
             raise
 
+        ai_response = sanitize_output(ai_response)
+
         if retrieved_sources:
             yield format_sse({
                 "type": "sources",
@@ -454,8 +490,7 @@ async def chat_sse_event_stream(
         if should_escalate:
             audit_id = uuid.uuid4()
             logger.warning(
-                "Flagging query '%s' for audit (audit_id=%s, cause=%s, confidence=%.2f).",
-                query,
+                "Flagging query for audit (audit_id=%s, cause=%s, confidence=%.2f).",
                 audit_id,
                 cause,
                 confidence_score,
@@ -463,7 +498,7 @@ async def chat_sse_event_stream(
 
             background_tasks.add_task(
                 log_audit_background,
-                user_query=query,
+                user_query=sanitized_query,
                 ai_response=ai_response,
                 confidence_score=confidence_score,
                 retrieved_sources=retrieved_sources,
@@ -572,15 +607,33 @@ async def chat_query_endpoint(
 
     conv_token = conversation_id_ctx.set(str(conversation_id))
     try:
+        is_injection, injection_rule = detect_prompt_injection(payload.query)
+        if is_injection:
+            logger.warning("Blocked prompt injection in /query (rule=%s)", injection_rule)
+            return ChatQueryResponse(
+                answer=PROMPT_INJECTION_REFUSAL_MESSAGE,
+                conversation_id=conversation_id,
+                sources=[],
+                confidence_score=1.0,
+                escalated_to_audit=False,
+                audit_id=None,
+                disclaimer=None,
+            )
+
+        sanitized_query, pii_types = redact_pii(payload.query)
+        if pii_types:
+            logger.info("Redacted input PII types before LLM/logging: %s", pii_types)
+
         escalation_context: dict[str, Any] = {}
         ai_response, confidence_score, retrieved_sources = await run_agent_workflow(
-            query=payload.query,
+            query=sanitized_query,
             agent_graph=getattr(request.app.state, "agent_graph", None),
             thread_id=thread_id,
             category=payload.category,
             vector_backend=payload.vector_backend,
             escalation_context=escalation_context,
         )
+        ai_response = sanitize_output(ai_response)
 
         should_escalate, cause, error_detail, disclaimer_msg = _resolve_escalation_decision(
             confidence_score=confidence_score,
@@ -593,7 +646,7 @@ async def chat_query_endpoint(
             audit_id = uuid.uuid4()
             background_tasks.add_task(
                 log_audit_background,
-                user_query=payload.query,
+                user_query=sanitized_query,
                 ai_response=ai_response,
                 confidence_score=confidence_score,
                 retrieved_sources=retrieved_sources,
