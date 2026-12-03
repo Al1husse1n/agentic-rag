@@ -35,7 +35,7 @@ dependencies = [
 ]
 
 [tool.poetry]
-packages = [{include = "main", from = "src"}]
+package-mode = false
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
