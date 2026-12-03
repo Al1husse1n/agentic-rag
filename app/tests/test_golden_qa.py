@@ -1,7 +1,9 @@
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 from src.agent.utils.golden_qa import (
+    CacheMatchResult,
     append_golden_qa_entry,
     check_golden_cache,
     parse_golden_qa_file,
@@ -42,7 +44,7 @@ class TestGoldenQAService(unittest.TestCase):
 
         # Slightly rephrased student question
         student_query = "How to apply late course registration?"
-        match = check_golden_cache(student_query, threshold=0.70, filepath=self.test_file)
+        match = check_golden_cache(student_query, threshold=0.70, filepath=self.test_file, use_llm=False)
 
         # Assert match is not None to satisfy Pyright type checker
         self.assertIsNotNone(match)
@@ -61,7 +63,7 @@ class TestGoldenQAService(unittest.TestCase):
 
         # Unrelated query should miss the cache
         student_query = "Where is the campus cafeteria located?"
-        match = check_golden_cache(student_query, threshold=0.75, filepath=self.test_file)
+        match = check_golden_cache(student_query, threshold=0.75, filepath=self.test_file, use_llm=False)
 
         self.assertIsNone(match)
 
@@ -74,12 +76,21 @@ class TestGoldenQAService(unittest.TestCase):
             filepath=self.test_file,
         )
 
+        mock_llm = MagicMock()
+        mock_llm.with_structured_output.return_value.invoke.return_value = CacheMatchResult(
+            matched=True,
+            matched_index=0,
+            reason="Both ask about the deadline for changing enrolled courses.",
+        )
+
         # Semantically identical, but completely different words (where SequenceMatcher fails)
         student_query = "Until when am I permitted to change my enrolled classes?"
-        match = check_golden_cache(student_query, filepath=self.test_file)
+        with patch("src.agent.utils.golden_qa._get_cache_matcher_llm", return_value=mock_llm):
+            match = check_golden_cache(student_query, filepath=self.test_file)
         self.assertIsNotNone(match)
         assert match is not None
         self.assertIn("Two weeks", match["answer"])
+        self.assertEqual(match["match_score"], 1.0)
 
     def test_semantic_false_positive_prevention(self):
         append_golden_qa_entry(
@@ -90,10 +101,18 @@ class TestGoldenQAService(unittest.TestCase):
             filepath=self.test_file,
         )
 
+        mock_llm = MagicMock()
+        mock_llm.with_structured_output.return_value.invoke.return_value = CacheMatchResult(
+            matched=False,
+            matched_index=None,
+            reason="Query asks for graduation date, not graduation fee.",
+        )
+
         # Shares most words with question, but asks for completely different concept (date vs fee)
         student_query = "What is the graduation date?"
-        match = check_golden_cache(student_query, filepath=self.test_file)
-        # LLM should recognize 'date' != 'fee' and reject it
+        with patch("src.agent.utils.golden_qa._get_cache_matcher_llm", return_value=mock_llm):
+            match = check_golden_cache(student_query, filepath=self.test_file)
+        # LLM recognizes 'date' != 'fee' and rejects it
         self.assertIsNone(match)
 
 
