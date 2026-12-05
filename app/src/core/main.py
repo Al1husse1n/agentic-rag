@@ -7,12 +7,16 @@ import uuid
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy import text
 from src.api.router import api_router
 from src.core.checkpointer import lifespan
+from src.core.config import settings
+from src.core.database import engine
 from src.core.logging import conversation_id_ctx, request_id_ctx, setup_logging
 from src.core.rate_limit import limiter
 
@@ -38,7 +42,7 @@ app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # ty
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -71,5 +75,28 @@ app.include_router(api_router)
 
 
 @app.get("/health", tags=["Health"], summary="API Health Check")
-async def health_check() -> dict[str, str]:
-    return {"status": "healthy", "service": "agentic-rag-api"}
+async def health_check() -> JSONResponse:
+    """Verify PostgreSQL and pgvector extension readiness."""
+    checks: dict[str, str] = {"postgres": "error", "pgvector": "error"}
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+            checks["postgres"] = "ok"
+            result = await conn.execute(
+                text("SELECT 1 FROM pg_extension WHERE extname = 'vector'")
+            )
+            if result.scalar_one_or_none() == 1:
+                checks["pgvector"] = "ok"
+    except Exception:
+        logger.exception("Health check failed")
+
+    healthy = all(v == "ok" for v in checks.values())
+    status_code = status.HTTP_200_OK if healthy else status.HTTP_503_SERVICE_UNAVAILABLE
+    return JSONResponse(
+        status_code=status_code,
+        content={
+            "status": "healthy" if healthy else "unhealthy",
+            "service": "agentic-rag-api",
+            "checks": checks,
+        },
+    )
