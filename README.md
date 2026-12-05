@@ -10,6 +10,7 @@ Full-stack **Agentic Retrieval-Augmented Generation (RAG)** application featurin
 agentic-rag/
 ├── app/                      # FastAPI + LangGraph backend (Poetry, Python 3.13+)
 │   ├── alembic/              # Database migrations
+│   ├── evals/                # LangSmith evaluation dataset, judges, and runner
 │   ├── src/
 │   │   ├── agent/            # LangGraph workflow, prompts, retriever, Golden Q&A cache
 │   │   ├── api/v1/           # Auth, Chat (SSE & sync), Documents, Audit, Golden Q&A routes
@@ -19,6 +20,8 @@ agentic-rag/
 │   │   ├── scripts/          # DB seeding (seed_admin.py)
 │   │   └── services/         # Background document indexer & Telegram alerting
 │   └── tests/                # Pytest unit & integration test suites
+├── docs/screenshots/         # UI & Telegram alert screenshots
+├── docker-compose.yml        # Full-stack Compose (pgvector + backend + frontend)
 └── frontend/                 # React 19 + TypeScript + Vite SPA
     └── src/
         ├── config/           # Industry-adaptable domain configuration (domain.config.ts)
@@ -46,6 +49,36 @@ agentic-rag/
 ### Dual-Zone Frontend (`frontend/`)
 - **End-User Chat:** Supports anonymous or authenticated threads, live SSE progress, `AbortController` stop button, collapsible source citations, and user-friendly escalation notices (never exposing raw `confidence_score`).
 - **RBAC-Gated Operator Console (`/ops/*`):** Audit Queue with one-step **Resolve & Promote to Golden Q&A**, Document upload + live polling while `pending`/`vectorizing`, and Golden Q&A CRUD + `/check` sandbox.
+
+### LangSmith Evaluation Suite (`app/evals/`)
+- **4-Metric LLM-as-Judge Pipeline (`app/evals/evaluators.py`):** Evaluates `context_recall`, `context_precision`, `faithfulness`, and `answer_relevance` (normalized `0.0`–`1.0`) using `gemini-2.5-flash` structured-output judges.
+- **Dataset & Golden Q&A Sync (`app/evals/run_eval.py`):** Runs against `app/evals/dataset.json` via LangSmith (`--sync-dataset`, `--include-golden-qa`, `--prefix`).
+
+### Production Hardening & Containerization
+- **Readiness Probe & Env-Configured CORS (`app/src/core/main.py`):** `GET /health` verifies PostgreSQL (`SELECT 1`) and `pgvector` extension availability (`503` if degraded); `CORS_ORIGINS` restricts allowed browser origins via environment config.
+- **Rate Limiting & Structured Logging:** `slowapi` rate limits (`CHAT_RATE_LIMIT_AUTH`, `CHAT_RATE_LIMIT_ANON`) backed by `UPSTASH_REDIS_URL` with in-memory fallback, plus `X-Request-ID` tracing and `LOG_FORMAT=json|console` output.
+- **Docker & Compose:** Multi-service `docker-compose.yml` orchestrating `pgvector/pgvector:pg16`, the FastAPI backend (`app/Dockerfile`), and the Nginx-served React frontend (`frontend/Dockerfile`, `frontend/nginx.conf` with SSE buffering disabled).
+
+---
+
+## Screenshots
+
+### User Interface
+| Chat Landing (`/`) | Grounded Answer & Citations (`/`) |
+| :---: | :---: |
+| ![User Chat Landing](docs/screenshots/user-chat-landing.png) | ![User Chat with Citations](docs/screenshots/user-chat-citations.png) |
+
+### Operator Console (`/ops/*`)
+| Operator Login (`/login`) | Audit Queue (`/ops/audit`) |
+| :---: | :---: |
+| ![Operator Login](docs/screenshots/admin-login.png) | ![Audit Queue](docs/screenshots/admin-audit-queue.png) |
+
+| Documents Knowledge Base (`/ops/documents`) | Golden Q&A Console (`/ops/golden-qa`) |
+| :---: | :---: |
+| ![Documents Knowledge Base](docs/screenshots/admin-documents.png) | ![Golden Q&A Console](docs/screenshots/admin-golden-qa.png) |
+
+### Telegram HITL Escalation Alerts
+<img src="docs/screenshots/telegram-audit-alert.jpg" alt="Telegram Audit Alert" width="360" />
 
 ---
 
@@ -93,6 +126,23 @@ npm run dev
 
 The Vite dev server runs on `http://localhost:5173` and proxies `/api` requests to the backend (or configure `VITE_API_BASE_URL`).
 
+### 3. Full Stack with Docker Compose
+
+From the repository root (with your API keys set in `app/.env`):
+
+```powershell
+docker compose up --build
+```
+
+Run migrations on a fresh local database volume:
+
+```powershell
+docker compose exec backend alembic upgrade head
+```
+
+- **Frontend:** `http://localhost`
+- **Backend API & Docs:** `http://localhost:8000` / `http://localhost:8000/docs`
+
 ---
 
 ## Testing & Verification
@@ -102,6 +152,12 @@ The Vite dev server runs on `http://localhost:5173` and proxies `/api` requests 
 cd app
 poetry run python -m pytest
 poetry run pyright src/
+```
+
+### LangSmith RAG Evaluation
+```powershell
+cd app
+poetry run python -m evals.run_eval --sync-dataset --include-golden-qa
 ```
 
 ### Frontend
